@@ -1214,17 +1214,22 @@ const tools = [
   // Support
   {
     name: 'report_bug',
-    description: 'File a bug report against IDEA Base itself as a support ticket, through the existing Help Desk intake (POST /api/tickets, category "bug") — not a second intake path. Use this when something in IDEA Base is broken, not for a customer project\'s own bugs. Staff see it in the Help Desk queue.',
+    description: 'File a support ticket against IDEA Base itself, through the existing Help Desk intake (POST /api/tickets) — not a second intake path. Use this when something in IDEA Base is broken, missing, or worth asking for — not for a customer project\'s own bugs. Staff see it in the Help Desk queue. Despite the name, this also files feature requests and general questions: pass category.',
     inputSchema: {
       type: 'object',
       properties: {
         subject: {
           type: 'string',
-          description: 'Short summary of the bug (the ticket subject)',
+          description: 'Short summary (the ticket subject)',
         },
         description: {
           type: 'string',
-          description: 'What happened, steps to reproduce, and expected vs. actual behavior',
+          description: 'For a bug: what happened, steps to reproduce, expected vs. actual behavior. For a feature request: what you want and why.',
+        },
+        category: {
+          type: 'string',
+          enum: ['bug', 'feature_request', 'general', 'technical', 'billing', 'account'],
+          description: 'Defaults to "bug" so existing callers are unchanged. Use "feature_request" for something IDEA Base cannot do yet, not "bug" — a feature request filed as a bug lands in the wrong queue and has to be recategorised by staff.',
         },
         priority: {
           type: 'string',
@@ -1233,10 +1238,49 @@ const tools = [
         },
         project_id: {
           type: 'number',
-          description: 'Optional: the IDEA Base project this bug relates to',
+          description: 'Optional: the IDEA Base project this relates to',
         },
       },
       required: ['subject'],
+    },
+  },
+  {
+    name: 'get_time_report',
+    description: 'Read time logged on IDEA Base work — the MCP equivalent of the app\'s Reports view (GET /api/reports/time). Scoped by date range plus any of project_id (sub-projects included), product_id or customer_id. It NEVER computes access itself: the API enforces the same report permissions the app does, so a caller who can only see their own time in the app gets only their own time here too — an explicit user_id for someone else is refused with 403 for a caller who lacks that standing, not silently narrowed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: {
+          type: 'string',
+          description: 'Start date, YYYY-MM-DD, inclusive',
+        },
+        to: {
+          type: 'string',
+          description: 'End date, YYYY-MM-DD, inclusive',
+        },
+        project_id: {
+          type: 'number',
+          description: 'Optional: restrict to this project',
+        },
+        product_id: {
+          type: 'number',
+          description: 'Optional: restrict to this product',
+        },
+        customer_id: {
+          type: 'number',
+          description: 'Optional: restrict to this customer',
+        },
+        user_id: {
+          type: 'string',
+          description: 'Optional: restrict to one user\'s entries. Only effective for a caller who may see others\' time; otherwise refused with an error for anyone but yourself.',
+        },
+        group_by: {
+          type: 'string',
+          enum: ['day', 'week', 'month', 'user', 'project', 'customer'],
+          description: 'Defaults to day',
+        },
+      },
+      required: ['from', 'to'],
     },
   },
 
@@ -2249,16 +2293,35 @@ const toolHandlers = {
   },
 
   // Support handler
-  async report_bug({ subject, description, priority, project_id }) {
+  async report_bug({ subject, description, category, priority, project_id }) {
     const ticket = await apiRequest('/tickets', {
       method: 'POST',
-      body: JSON.stringify({ subject, description, category: 'bug', priority, project_id }),
+      body: JSON.stringify({ subject, description, category: category || 'bug', priority, project_id }),
     });
+    const kind = ticket.category === 'feature_request' ? 'Feature request' : 'Ticket';
     return {
       content: [
         {
           type: 'text',
-          text: `Bug reported as ticket #${ticket.id} (status: ${ticket.status}, priority: ${ticket.priority}). Staff will see it in the Help Desk queue.`,
+          text: `${kind} filed as #${ticket.id} (category: ${ticket.category}, status: ${ticket.status}, priority: ${ticket.priority}). Staff will see it in the Help Desk queue.`,
+        },
+      ],
+    };
+  },
+
+  async get_time_report({ from, to, project_id, product_id, customer_id, user_id, group_by }) {
+    const params = new URLSearchParams({ from, to, group_by: group_by || 'day' });
+    if (project_id) params.set('project_id', project_id);
+    if (product_id) params.set('product_id', product_id);
+    if (customer_id) params.set('customer_id', customer_id);
+    if (user_id) params.set('user_id', user_id);
+
+    const report = await apiRequest(`/reports/time?${params.toString()}`);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(report, null, 2),
         },
       ],
     };
@@ -2272,7 +2335,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.13.0',
+    version: '2.14.0',
   },
   {
     capabilities: {

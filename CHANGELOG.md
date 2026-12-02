@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.14.0 — 2026-12-02
+
+**Time reports and feature requests over the MCP.** Tracks
+[idea-base.us#539](https://github.com/IDEAManagement/idea-base.us/issues/539) /
+tasks 991323, 991324. Reported as Help Desk tickets 11 and 12.
+
+### Added
+
+- **`get_time_report`** — the MCP equivalent of the app's Reports view
+  (`GET /api/reports/time`), by date range plus project/product/customer/user
+  filters. It calls the same endpoint the app does and computes no access of
+  its own, so a caller who can only see their own time in the app gets only
+  their own time here — an explicit `user_id` for someone else is refused the
+  same way the app refuses it.
+- **`report_bug` files a `category`**, not only `bug`. A feature request used
+  to have no way to avoid the bug queue; `category` now accepts
+  `feature_request`, `general`, `technical`, `billing` and `account` too,
+  defaulting to `bug` so existing callers are unchanged.
+
 ## 2.13.0 — 2026-11-21
 
 **Agent users can be created and keyed over MCP.** Tracks
