@@ -1124,7 +1124,7 @@ const tools = [
   },
   {
     name: 'get_sprint_cadence',
-    description: 'Get a product\'s sprint rhythm: length in days, which weekday it starts, whether unfinished work carries over, and whether sprints open unattended. A product with no cadence row still reports the weekly-Monday default, flagged as not configured.',
+    description: 'Get a product\'s sprint rhythm: length in days, which weekday it starts, rollover hour and IANA timezone, whether unfinished work carries over, and whether sprints open unattended. A product with no cadence row still reports the weekly-Monday 13:00 UTC default, flagged as not configured.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1135,7 +1135,7 @@ const tools = [
   },
   {
     name: 'set_sprint_cadence',
-    description: 'Set a product\'s sprint rhythm. "Mon-Sun weekly" is length_days 7 + start_weekday 1; a Wednesday fortnight is 14 + 3. Changing it does not move sprints that already exist — it applies from the next sprint opened. Setting a cadence is also what opts a product into having sprints opened and closed on the schedule.',
+    description: 'Set a product\'s sprint rhythm. "Mon-Sun weekly" is length_days 7 + start_weekday 1; a Wednesday fortnight is 14 + 3. Set rollover_hour (0-23) and rollover_timezone (IANA name such as America/New_York) to control when the hourly scheduler rolls sprints in local time (default 13:00 UTC). Changing length/start day does not move sprints that already exist — it applies from the next sprint opened. Setting a cadence is also what opts a product into having sprints opened and closed on the schedule.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1145,6 +1145,8 @@ const tools = [
         carry_over_unfinished: { type: 'boolean', description: 'Move unfinished work into the next sprint on close. Default true.' },
         auto_create: { type: 'boolean', description: 'Open the next sprint unattended on the schedule. Default true.' },
         enabled: { type: 'boolean', description: 'Whether the schedule touches this product at all. Default true.' },
+        rollover_hour: { type: 'number', description: 'Hour of day (0-23) in rollover_timezone when sprints auto-roll. Use 0 for 00:00 (midnight). Default 13.' },
+        rollover_timezone: { type: 'string', description: 'IANA timezone identifier for auto-rollover (e.g. "UTC", "America/New_York", "Europe/London"). Default "UTC".' },
       },
       required: ['product_id'],
     },
@@ -2226,7 +2228,7 @@ const toolHandlers = {
     return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
   },
 
-  async set_sprint_cadence({ product_id, length_days, start_weekday, carry_over_unfinished, auto_create, enabled }) {
+  async set_sprint_cadence({ product_id, length_days, start_weekday, carry_over_unfinished, auto_create, enabled, rollover_hour, rollover_timezone }) {
     const body = {};
     // Forwarded on `!== undefined` so an omitted field keeps its current value
     // rather than being reset to a default the caller never asked for.
@@ -2235,6 +2237,8 @@ const toolHandlers = {
     if (carry_over_unfinished !== undefined) body.carry_over_unfinished = carry_over_unfinished;
     if (auto_create !== undefined) body.auto_create = auto_create;
     if (enabled !== undefined) body.enabled = enabled;
+    if (rollover_hour !== undefined) body.rollover_hour = rollover_hour;
+    if (rollover_timezone !== undefined) body.rollover_timezone = rollover_timezone;
     const data = await apiRequest(`/products/${product_id}/sprint-cadence`, {
       method: 'PUT',
       body: JSON.stringify(body),
@@ -2335,7 +2339,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.14.0',
+    version: '2.15.0',
   },
   {
     capabilities: {
@@ -2747,6 +2751,8 @@ async function buildPlanSprint(args) {
   const cadence = data.cadence || {};
   const cand = data.candidates || { eligible: [], blocked: [] };
   const weekday = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][cadence.start_weekday] || '?';
+  const rollHour = `${String(cadence.rollover_hour ?? 13).padStart(2, '0')}:00`;
+  const rollTz = cadence.rollover_timezone || 'UTC';
   const openSprints = (data.sprints || []).filter(s => s.state !== 'closed');
 
   const estimated = (cand.eligible || []).reduce((sum, t) => sum + (t.estimated_minutes || 0), 0);
@@ -2755,6 +2761,7 @@ async function buildPlanSprint(args) {
   const body = [
     `Product: ${flat(data.product?.name, 60)} (#${data.product?.id})`,
     `Cadence: ${cadence.length_days} day(s) starting ${weekday}`
+      + ` · rolls over at ${rollHour} ${rollTz}`
       + `${cadence.configured ? '' : ' (DEFAULT — no cadence has been set on this product)'}`
       + ` · ${cadence.carry_over_unfinished ? 'carries unfinished work forward' : 'releases unfinished work'}`,
     `Next sprint would cover: ${data.next_window?.starts_on} → ${data.next_window?.ends_on}`,

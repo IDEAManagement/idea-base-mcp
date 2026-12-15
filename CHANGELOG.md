@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.15.0 — 2026-12-15
+
+**Per-product sprint auto-rollover time and timezone.** Tracks
+[idea-base.us#543](https://github.com/IDEAManagement/idea-base.us/issues/543) /
+task #991449. Promoted from Help Desk ticket #10.
+
+### Added
+
+- **`set_sprint_cadence`** now accepts `rollover_hour` (integer `0..23`, default
+  `13`) and `rollover_timezone` (IANA timezone string such as
+  `America/New_York`, default `UTC`), forwarding each only when defined so
+  omitted fields preserve their existing values.
+- **`get_sprint_cadence`** and the **`plan_sprint`** prompt now report the
+  configured rollover time and timezone (for example `00:00 America/New_York`).
+
 ## 2.14.0 — 2026-12-02
 
 **Time reports and feature requests over the MCP.** Tracks
