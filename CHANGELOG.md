@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.18.0 — 2026-12-18
+
+**Tier 1 personal/consultant CLI merge gate (`idea-base-mcp gate`) and user-scope `~/.claude/settings.json` installer.** Tracks
+[idea-base.us#549](https://github.com/IDEAManagement/idea-base.us/issues/549) /
+task #991493 (Phase 2 Priority 3).
+
+### Added
+
+- **`idea-base-mcp gate` (`src/gate.js`)**: Claude Code `PreToolUse` (`Bash`)
+  CLI subcommand that exits `0` silently with zero network or subprocess calls
+  when `IDEA_BASE_API_KEY` is absent OR when the command is not `gh pr merge`
+  targeting `main`/`master`. When active, queries `GET /api/tasks/gate-check`
+  and emits Claude Code `PreToolUse` denial JSON listing the exact missing
+  requirements and MCP remediation hints when `ok: false` (exits `0` silently
+  when `ok: true`). Supports `--dry-run`, `--command "<cmd>"`, and `--help`.
+- **`idea-base-mcp install --scope user --gate [--apply] [--uninstall]`**:
+  dry-run by default; with `--apply`, idempotently merges a `PreToolUse`
+  (`Bash`) entry into `~/.claude/settings.json` while preserving all existing
+  hooks and unrelated keys byte-for-byte and writing zero files into any
+  project/client repository.
+- **`doctor` and `/idea-base:setup`**: now report user-scope merge gate status
+  and zero-footprint setup instructions.
+
+### Changed
+
+- CLI subcommands (`install`, `update`, `doctor`, `features`, `setup`, `gate`)
+  now branch before dynamically loading `@modelcontextprotocol/sdk`, keeping
+  PreToolUse hook startup fast and zero-dependency.
+
 ## 2.17.0 — 2026-12-18
 
 **Structured runtime verification checks and `criteria_verified` close gate.** Tracks

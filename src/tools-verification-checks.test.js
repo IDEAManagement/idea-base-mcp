@@ -187,11 +187,10 @@ test('list_verification_checks GETs /tasks/:id/checks and returns structured JSO
   assert.equal(parsed.summary.passed_count, 1);
 });
 
-test('package.json, package-lock.json, and serverInfo.version all match 2.17.0', () => {
+test('package.json, package-lock.json, and serverInfo.version stay in sync', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', repo), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('package-lock.json', repo), 'utf8'));
-  assert.equal(pkg.version, '2.17.0');
-  assert.equal(lock.version, '2.17.0');
-  assert.equal(lock.packages?.['']?.version, '2.17.0');
-  assert.match(SRC, /version:\s*'2\.17\.0'/);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages?.['']?.version, pkg.version);
+  assert.ok(SRC.includes(`version: '${pkg.version}'`), `serverInfo.version must match ${pkg.version}`);
 });

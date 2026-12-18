@@ -57,7 +57,7 @@ function verdictLine(assess) {
  * the second is how this product ran for three days over an emitter that had
  * never once emitted.
  */
-export function renderSetupReport({ local, assess, plan, doctor = null, probeSkippedReason = null }) {
+export function renderSetupReport({ local, assess, plan, doctor = null, probeSkippedReason = null, userGate = null }) {
   const L = [];
   const regs = local.registrations || {};
 
@@ -149,6 +149,25 @@ export function renderSetupReport({ local, assess, plan, doctor = null, probeSki
     L.push('  None. The three product hooks are registered correctly and the script');
     L.push('  is in place. Re-running this command is safe and will keep reporting');
     L.push('  the same thing.');
+    L.push('');
+  }
+
+  // --- user-scope merge gate (~/.claude/settings.json) -----------------------
+  if (userGate) {
+    L.push('USER-SCOPE MERGE GATE (~/.claude/settings.json)');
+    L.push('');
+    if (userGate.parseError) {
+      L.push(`  BLOCKED - ${userGate.settingsPath}: ${userGate.parseError}`);
+    } else if (userGate.gate?.present) {
+      L.push(`  INSTALLED (${userGate.settingsPath}) — PreToolUse (Bash) merge gate registered.`);
+      L.push(`  Active when IDEA_BASE_API_KEY is set; silent no-op (exit 0, zero network) otherwise.`);
+    } else {
+      L.push(`  NOT INSTALLED (${userGate.settingsPath}).`);
+      L.push('  Installs globally into ~/.claude/settings.json with ZERO files in any client repo:');
+      L.push('');
+      L.push('      npx -y @idea-base/mcp-server@latest install --scope user --gate');
+      L.push('      npx -y @idea-base/mcp-server@latest install --scope user --gate --apply');
+    }
     L.push('');
   }
 
@@ -279,5 +298,38 @@ export function renderInstallPlan({ local, plan, actor }) {
   }
   L.push('');
   L.push('  To apply:  npx @idea-base/mcp-server install --apply' + (actor ? ` --actor ${actor}` : ' --actor <agent-user-id>'));
+  return L.join('\n');
+}
+
+/** The dry-run diff for `install --scope user --gate [--uninstall]`. */
+export function renderUserGateInstallPlan({ userState, plan, uninstall = false }) {
+  const L = [];
+  if (userState.parseError) {
+    L.push(`REFUSING: ${userState.settingsPath} - ${userState.parseError}`);
+    L.push('A file I cannot parse is not an empty file. Rewriting it would delete');
+    L.push('every hook you have. Fix the JSON and run this again.');
+    return L.join('\n');
+  }
+  if (plan.idempotent) {
+    L.push(uninstall
+      ? 'Nothing to do - user-scope IDEA Base merge gate is not installed.'
+      : 'Nothing to do - user-scope IDEA Base merge gate is already installed.');
+    L.push('');
+    L.push(`  ${userState.settingsPath}`);
+    L.push('  would be left byte-identical (zero files touched in any project repo).');
+    return L.join('\n');
+  }
+  L.push('PLANNED USER-SCOPE CHANGES (nothing has been written)');
+  L.push(`  Target : ${userState.settingsPath}  (zero files written in any client/project repo)`);
+  L.push('');
+  for (const c of plan.changes) L.push(`  * ${c.detail}`);
+  if (userState.foreignHooks) {
+    L.push(`  (${userState.foreignHooks} existing user hook${userState.foreignHooks === 1 ? '' : 's'} preserved untouched)`);
+  }
+  L.push('');
+  const cmd = uninstall
+    ? 'npx -y @idea-base/mcp-server@latest install --scope user --gate --uninstall --apply'
+    : 'npx -y @idea-base/mcp-server@latest install --scope user --gate --apply';
+  L.push(`  To apply:  ${cmd}`);
   return L.join('\n');
 }
