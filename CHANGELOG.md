@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.17.0 — 2026-12-18
+
+**Structured runtime verification checks and `criteria_verified` close gate.** Tracks
+[idea-base.us#424](https://github.com/IDEAManagement/idea-base.us/issues/424) /
+task #990438 (Phase 2 Priority 2).
+
+### Added
+
+- **`record_verification_check`** (`POST /api/tasks/:id/checks`): records a
+  structured `PASS` or `FAIL` verification check row (`criterion`, `status`,
+  optional `surface`, `preview_url`, `head_sha`, `evidence`) at zero AI credit
+  cost, surfacing server-enforced `403 SELF_VERIFICATION_FORBIDDEN` cleanly.
+- **`list_verification_checks`** (`GET /api/tasks/:id/checks`): lists recorded
+  runtime verification check rows (newest first) plus the derived `summary`
+  (latest verdict per criterion, passed/failed counts, missing criteria, stale
+  SHA status).
+- **`create_task`** and **`update_task`** `verification_mode` enums now accept
+  `'criteria_verified'` alongside `'manual'`, `'ai_review'`, `'ci_required'`,
+  and `'all'`.
+
 ## 2.16.0 — 2026-12-18
 
 **Structured handoff fields and 600-character `resume_context` cap.** Tracks
