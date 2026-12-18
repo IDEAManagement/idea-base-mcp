@@ -183,5 +183,5 @@ test('package.json, package-lock.json, and serverInfo.version stay in sync', () 
   const lock = JSON.parse(readFileSync(new URL('package-lock.json', repo), 'utf8'));
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages?.['']?.version, pkg.version);
-  assert.match(SRC, new RegExp(`version:\\s*'${pkg.version.replace(/\./g, '\\.')}'`));
+  assert.ok(SRC.includes(`version: '${pkg.version}'`));
 });
