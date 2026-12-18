@@ -10,16 +10,6 @@
  * remove_agent), and listen for real-time events.
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ListPromptsRequestSchema,
-  GetPromptRequestSchema,
-  McpError,
-  ErrorCode,
-} from '@modelcontextprotocol/sdk/types.js';
 import { runCli, SUBCOMMANDS, runSetup, runFeatures } from './cli.js';
 import {
   PACKAGE_VERSION,
@@ -30,6 +20,34 @@ import {
   isNewer,
   updateCheckDisabled,
 } from './update.js';
+
+// ---------------------------------------------------------------------------
+// CLI MODE (#383, #549) — branched HERE, before loading @modelcontextprotocol/sdk
+// ---------------------------------------------------------------------------
+// CLI subcommands (`install`, `update`, `doctor`, `features`, `setup`, `gate`)
+// use only Node built-ins. Branching before the dynamic SDK imports means:
+//   * `gate` runs as a PreToolUse hook in ~25ms without loading Express/Hono;
+//   * `gate` exits 0 silently with zero stdout/stderr noise when IDEA_BASE_API_KEY
+//     is absent (even if IDEA_BASE_API_URL is overridden);
+//   * unpacked npm tarballs (no node_modules) can execute `node src/index.js gate`.
+//
+// stdio mode is unaffected: Claude Code launches this with no arguments, so
+// `process.argv[2]` is undefined and the MCP server loads normally below.
+if (SUBCOMMANDS.has(process.argv[2])) {
+  const { code } = await runCli(process.argv.slice(2));
+  process.exit(code ?? 0);
+}
+
+const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
+const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
+const {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  ListPromptsRequestSchema,
+  GetPromptRequestSchema,
+  McpError,
+  ErrorCode,
+} = await import('@modelcontextprotocol/sdk/types.js');
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -81,27 +99,6 @@ const API_KEY = (process.env.IDEA_BASE_API_KEY || '').trim();
 // AGENT_IDENTITY_NOT_RESOLVABLE / AGENT_IDENTITY_NOT_PERMITTED — deliberately loud,
 // never a silent fallback to the key owner.
 const AGENT_ID = (process.env.IDEA_BASE_AGENT_ID || 'claude_ai').trim();
-
-// ---------------------------------------------------------------------------
-// CLI MODE (#383) — and why it is branched HERE, above the API-key check
-// ---------------------------------------------------------------------------
-// `install` is entirely local: it copies a script and merges a JSON file. It
-// must therefore work for someone who has not got a key yet, which is exactly
-// the person installing for the first time. Branching below the `!API_KEY`
-// exit would make the install command unusable in the one situation it exists
-// for, and would report a missing credential as the reason setup failed.
-//
-// `features` is deliberately in the same position: with no key it degrades
-// every network-dependent row to `unknown` and still reports the whole local
-// half (are the hooks registered, is the script present, is the actor set).
-// "I could not ask" and "it is switched off" are different facts.
-//
-// stdio mode is unaffected: Claude Code launches this with no arguments, so
-// `process.argv[2]` is undefined and nothing below changes.
-if (SUBCOMMANDS.has(process.argv[2])) {
-  const { code } = await runCli(process.argv.slice(2));
-  process.exit(code ?? 0);
-}
 
 if (!API_KEY) {
   console.error('Error: IDEA_BASE_API_KEY environment variable is required');
@@ -2500,7 +2497,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.17.0',
+    version: '2.18.0',
   },
   {
     capabilities: {

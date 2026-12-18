@@ -47,9 +47,12 @@ import {
   readSettings,
   sha256,
   HOOK_SCRIPT_REL,
+  inspectUserGate,
+  planUserGateMerge,
 } from './setup.js';
 import { buildInventory, probeRemote } from './features.js';
-import { renderSetupReport, renderFeaturesReport, renderInstallPlan } from './render.js';
+import { renderSetupReport, renderFeaturesReport, renderInstallPlan, renderUserGateInstallPlan } from './render.js';
+import { runGate } from './gate.js';
 import {
   PACKAGE_VERSION,
   UPDATE_COMMAND,
@@ -62,18 +65,31 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-export const SUBCOMMANDS = new Set(['install', 'update', 'doctor', 'features', 'setup']);
+export const SUBCOMMANDS = new Set(['install', 'update', 'doctor', 'features', 'setup', 'gate']);
 
 function parseFlags(argv) {
-  const flags = { apply: false, actor: null, json: false, dryRun: false, help: false };
+  const flags = {
+    apply: false,
+    actor: null,
+    json: false,
+    dryRun: false,
+    help: false,
+    scope: null,
+    gate: false,
+    uninstall: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--apply') flags.apply = true;
     else if (a === '--json') flags.json = true;
     else if (a === '--dry-run') flags.dryRun = true;
     else if (a === '--help' || a === '-h') flags.help = true;
+    else if (a === '--gate') flags.gate = true;
+    else if (a === '--uninstall') flags.uninstall = true;
     else if (a === '--actor') { flags.actor = (argv[i + 1] || '').trim() || null; i += 1; }
     else if (a.startsWith('--actor=')) flags.actor = a.slice(8).trim() || null;
+    else if (a === '--scope') { flags.scope = (argv[i + 1] || '').trim() || null; i += 1; }
+    else if (a.startsWith('--scope=')) flags.scope = a.slice(8).trim() || null;
   }
   return flags;
 }
@@ -174,6 +190,36 @@ function makeApiGet(env) {
  * problem: "I asked and was told no" and "I never managed to ask" need
  * different fixes, and a single boolean hides which one you have.
  */
+function logUserGateDoctorSection({ env, fs, log }) {
+  const ug = inspectUserGate({ env, fs });
+  const summary = {
+    settingsPath: ug.settingsPath,
+    installed: Boolean(ug.gate?.present),
+    count: ug.gate?.count ?? 0,
+    matcherOk: Boolean(ug.gate?.matcherOk),
+    hasApiKey: ug.hasApiKey,
+    parseError: ug.parseError,
+  };
+  log('');
+  log('=== user-scope merge gate (~/.claude/settings.json) ===');
+  if (ug.parseError) {
+    log(`  status : BLOCKED (${ug.parseError})`);
+  } else if (ug.gate?.present) {
+    const mode = ug.hasApiKey ? 'active (credentials present)' : 'standby (silent no-op until credentials are set)';
+    log(`  status : INSTALLED (${mode})`);
+    if (!ug.gate.matcherOk) {
+      log('  note   : registered without matcher "Bash"');
+    }
+    if (ug.gate.duplicate) {
+      log(`  note   : registered ${ug.gate.count} times; run install --scope user --gate --apply to deduplicate`);
+    }
+  } else {
+    log('  status : NOT INSTALLED');
+    log('  setup  : npx -y @idea-base/mcp-server@latest install --scope user --gate --apply');
+  }
+  return summary;
+}
+
 export async function runDoctor({ env = process.env, fs = realFs, log = console.log, exec = execFileSync } = {}) {
   const { dir: projectDir } = resolveProjectDir(env);
   const local = inspectLocal({ projectDir, env, fs });
@@ -181,7 +227,8 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
   if (local.env.heartbeatOff) {
     log('=== verdict: DISABLED ===');
     log('  IDEABASE_HEARTBEAT is set to off. Nothing is emitted, deliberately.');
-    return { code: 0, verdict: 'DISABLED', detail: ['heartbeats are switched off by IDEABASE_HEARTBEAT'] };
+    const userGate = logUserGateDoctorSection({ env, fs, log });
+    return { code: 0, verdict: 'DISABLED', detail: ['heartbeats are switched off by IDEABASE_HEARTBEAT'], userGate };
   }
 
   const scriptPath = join(projectDir, HOOK_SCRIPT_REL);
@@ -189,10 +236,12 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
     log('=== verdict: NOT INSTALLED ===');
     log(`  ${HOOK_SCRIPT_REL} is absent, so there is no hook to ask.`);
     log('  Fix:  npx @idea-base/mcp-server install --apply --actor <agent-user-id>');
+    const userGate = logUserGateDoctorSection({ env, fs, log });
     return {
       code: 2,
       verdict: 'NOT INSTALLED - no heartbeat script in this project, so nothing could be asked',
       detail: [`${HOOK_SCRIPT_REL} is absent`, 'fix: npx @idea-base/mcp-server install --apply'],
+      userGate,
     };
   }
 
@@ -262,10 +311,12 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
     log('  nothing truthful to send and nothing is sent. That is correct for a');
     log('  session that is not working a task.');
     log('  Fix: call start_working(task_id), or set IDEABASE_TASK_ID.');
+    const userGate = logUserGateDoctorSection({ env, fs, log });
     return {
       code: 2,
       verdict: 'NOT TRACKED - this session declared no task, so nothing is sent (correct for an ad-hoc session)',
       detail: ['fix: call start_working(task_id) or set IDEABASE_TASK_ID'],
+      userGate,
     };
   }
 
@@ -349,6 +400,7 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
       log('  to agents, so sessions like this are filtered off it entirely.');
       log('  Fix: set env.IDEABASE_ACTOR in .claude/settings.json.');
     }
+    const userGate = logUserGateDoctorSection({ env, fs, log });
     return {
       code: 0,
       verdict: agent ? 'RECORDED - your sessions are being tracked' : 'RECORDED, BUT MIS-ATTRIBUTED - the row landed as a non-agent and will be filtered off the agent board',
@@ -357,6 +409,7 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
         `attributed to ${parsed.actor_id || '(unknown)'} (is_agent=${parsed.actor_is_agent})`,
         ...(agent ? [] : ['fix: set env.IDEABASE_ACTOR in .claude/settings.json']),
       ],
+      userGate,
     };
   }
 
@@ -374,10 +427,12 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
     log('  403 here is one of: a read-only API key on a POST, or a declared');
     log('  actor that does not exist or is a human. All three write NO ROW.');
   }
+  const userGate = logUserGateDoctorSection({ env, fs, log });
   return {
     code: 1,
     verdict: `NOT RECORDED - the server refused it (${reason})`,
     detail: [`HTTP ${status}`, `reason: ${reason}`],
+    userGate,
   };
 }
 
@@ -395,6 +450,50 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
  */
 export async function runInstall({ env = process.env, fs = realFs, log = console.log, argv = [] } = {}) {
   const flags = parseFlags(argv);
+
+  if (flags.scope && flags.scope !== 'project' && flags.scope !== 'user') {
+    log(`Unknown --scope "${flags.scope}". Expected "project" or "user".`);
+    return { code: 2, applied: false, plan: null };
+  }
+
+  // User-scope merge-gate installer (`--scope user [--gate] [--uninstall] [--apply]`):
+  // writes ONLY to `~/.claude/settings.json` — ZERO files in any project/client repo.
+  if (flags.scope === 'user') {
+    const userState = inspectUserGate({ env, fs });
+    const plan = planUserGateMerge(userState.settings ?? {}, { uninstall: flags.uninstall });
+
+    if (!flags.apply) {
+      log(renderUserGateInstallPlan({ userState, plan, uninstall: flags.uninstall }));
+      return { code: userState.parseError ? 1 : 0, applied: false, scope: 'user', plan };
+    }
+
+    if (userState.parseError) {
+      log(`REFUSING: ${userState.settingsPath} - ${userState.parseError}`);
+      log('A file I cannot parse is not an empty file; rewriting it would delete');
+      log('every hook you have. Fix the JSON and run this again.');
+      return { code: 1, applied: false, scope: 'user', plan };
+    }
+
+    if (plan.idempotent) {
+      log(flags.uninstall
+        ? 'Nothing to do - user-scope merge gate is not installed. settings.json left byte-identical.'
+        : 'Nothing to do - user-scope merge gate is already installed. settings.json left byte-identical.');
+      return { code: 0, applied: false, scope: 'user', plan };
+    }
+
+    fs.mkdirSync(dirname(userState.settingsPath), { recursive: true });
+    fs.writeFileSync(userState.settingsPath, `${JSON.stringify(plan.next, null, 2)}\n`, 'utf8');
+    for (const c of plan.changes) log(`  * ${c.detail}`);
+    log('');
+    log(`updated ${userState.settingsPath} (zero files written in any project repo)`);
+    if (!flags.uninstall) {
+      log('');
+      log('Active whenever IDEA_BASE_API_KEY is set; silent no-op (exit 0) otherwise.');
+      log('Verify it:  npx -y @idea-base/mcp-server@latest doctor');
+    }
+    return { code: 0, applied: true, scope: 'user', plan };
+  }
+
   const { dir: projectDir } = resolveProjectDir(env);
   const local = inspectLocal({ projectDir, env, fs });
   const actor = flags.actor || local.actorEffective || null;
@@ -676,8 +775,9 @@ export async function runSetup({ env = process.env, fs = realFs, log = console.l
   } else {
     probeSkippedReason = 'the heartbeat script is not installed here, so there is no hook to ask';
   }
-  log(renderSetupReport({ local, assess, plan, doctor, probeSkippedReason }));
-  return { code: 0, assess };
+  const userGate = inspectUserGate({ env, fs });
+  log(renderSetupReport({ local, assess, plan, doctor, probeSkippedReason, userGate }));
+  return { code: 0, assess, userGate };
 }
 
 export async function runCli(argv, { env = process.env, fs = realFs, log = console.log } = {}) {
@@ -688,6 +788,7 @@ export async function runCli(argv, { env = process.env, fs = realFs, log = conso
     case 'doctor': return runDoctor({ env, fs, log });
     case 'features': return runFeatures({ env, fs, log });
     case 'setup': return runSetup({ env, fs, log });
+    case 'gate': return runGate({ env, argv: rest, log });
     default:
       log(`Unknown subcommand: ${sub}`);
       return { code: 2 };

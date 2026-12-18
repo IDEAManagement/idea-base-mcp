@@ -43,6 +43,7 @@
 // through an injected `fs`.
 
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 
 // ---------------------------------------------------------------------------
 // The three product hooks. NOTHING ELSE IN OUR REPO IS THE PRODUCT.
@@ -61,6 +62,13 @@ export const PRODUCT_HOOKS = [
 ];
 
 export const HOOK_SCRIPT_REL = '.claude/hooks/heartbeat.sh';
+
+// User-scope Tier 1 CLI merge gate (GH #549 / Phase 2 P3).
+// Installed ONLY in ~/.claude/settings.json (never touches any project repo).
+export const GATE_HOOK_EVENT = 'PreToolUse';
+export const GATE_HOOK_MATCHER = 'Bash';
+export const GATE_HOOK_TIMEOUT_SECONDS = 10;
+export const GATE_HOOK_COMMAND = 'npx -y @idea-base/mcp-server@latest gate';
 
 // `timeout: 5` on the SessionEnd entry is LOAD-BEARING, not decoration.
 // SessionEnd hooks share a 1.5s default budget that rises to the highest
@@ -459,4 +467,160 @@ export function assessInstall(local) {
   if (!hooksComplete) return { verdict: 'incomplete', reasons };
   if (reasons.length) return { verdict: 'complete_with_warnings', reasons };
   return { verdict: 'complete', reasons: [] };
+}
+
+// ---------------------------------------------------------------------------
+// User-scope merge gate (`~/.claude/settings.json`) — GH #549 / Phase 2 P3
+// ---------------------------------------------------------------------------
+// Installs ONLY into `~/.claude/settings.json` with ZERO files written inside
+// any client/project repository. Uses the same structuredClone + fail-closed
+// JSON read contract as `planMerge`.
+
+const GATE_COMMAND_RE = /(?:@idea-base\/mcp-server(?:@[^\s'"]+)?|idea-base-mcp|src\/index\.js)\s+gate(?:\s|$|['"])/;
+
+export function resolveUserHome(env = process.env, fallbackHome = homedir()) {
+  const fromEnv = (env.HOME || '').trim();
+  return fromEnv || fallbackHome;
+}
+
+export function classifyGateCommand(command) {
+  if (typeof command !== 'string') return false;
+  return GATE_COMMAND_RE.test(command);
+}
+
+export function detectGateRegistration(settings) {
+  const hooks = (settings && typeof settings.hooks === 'object' && settings.hooks) || {};
+  const groups = Array.isArray(hooks[GATE_HOOK_EVENT]) ? hooks[GATE_HOOK_EVENT] : [];
+  const matches = [];
+  for (const [gi, group] of groups.entries()) {
+    const entries = Array.isArray(group?.hooks) ? group.hooks : [];
+    for (const [hi, entry] of entries.entries()) {
+      if (!classifyGateCommand(entry?.command)) continue;
+      matches.push({
+        groupIndex: gi,
+        hookIndex: hi,
+        matcher: group?.matcher ?? null,
+        timeout: entry?.timeout ?? null,
+        command: entry.command,
+      });
+    }
+  }
+  return {
+    present: matches.length > 0,
+    count: matches.length,
+    duplicate: matches.length > 1,
+    matcherOk: matches.some((m) => m.matcher === GATE_HOOK_MATCHER),
+    matches,
+  };
+}
+
+export function foreignUserHookCount(settings) {
+  const hooks = (settings && typeof settings.hooks === 'object' && settings.hooks) || {};
+  let n = 0;
+  for (const groups of Object.values(hooks)) {
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      for (const entry of Array.isArray(group?.hooks) ? group.hooks : []) {
+        if (!classifyGateCommand(entry?.command)) n += 1;
+      }
+    }
+  }
+  return n;
+}
+
+export function inspectUserGate({ env = process.env, fs, homeDir = null }) {
+  const home = homeDir || resolveUserHome(env);
+  const file = readSettings(home, fs, '.claude/settings.json');
+  return {
+    homeDir: home,
+    settingsPath: file.path,
+    settingsExists: file.exists,
+    parseError: file.parseError,
+    gate: file.settings ? detectGateRegistration(file.settings) : null,
+    foreignHooks: file.settings ? foreignUserHookCount(file.settings) : null,
+    settings: file.settings,
+    raw: file.raw,
+    hasApiKey: Boolean((env.IDEA_BASE_API_KEY || '').trim()),
+  };
+}
+
+/**
+ * Pure merge planner for the user-scope PreToolUse (`Bash`) merge-gate hook in
+ * `~/.claude/settings.json`. Never touches disk and never mutates `settings`.
+ */
+export function planUserGateMerge(settings, { uninstall = false, collapseDuplicates = true } = {}) {
+  const next = structuredClone(settings ?? {});
+  const changes = [];
+
+  const before = detectGateRegistration(next);
+
+  if (uninstall) {
+    if (!before.present) {
+      return { next, changes, idempotent: true };
+    }
+    const groups = next.hooks?.[GATE_HOOK_EVENT];
+    if (Array.isArray(groups)) {
+      for (const m of [...before.matches].reverse()) {
+        groups[m.groupIndex].hooks.splice(m.hookIndex, 1);
+      }
+      for (let i = groups.length - 1; i >= 0; i -= 1) {
+        if (Array.isArray(groups[i]?.hooks) && groups[i].hooks.length === 0) {
+          groups.splice(i, 1);
+        }
+      }
+      if (groups.length === 0) {
+        delete next.hooks[GATE_HOOK_EVENT];
+      }
+    }
+    changes.push({
+      kind: 'remove_gate_hook',
+      hookEvent: GATE_HOOK_EVENT,
+      removed: before.count,
+      detail: `remove ${GATE_HOOK_EVENT} (${GATE_HOOK_MATCHER}) -> ${GATE_HOOK_COMMAND}`,
+    });
+    return { next, changes, idempotent: false };
+  }
+
+  if (typeof next.hooks !== 'object' || next.hooks === null || Array.isArray(next.hooks)) {
+    next.hooks = {};
+  }
+  if (!Array.isArray(next.hooks[GATE_HOOK_EVENT])) {
+    next.hooks[GATE_HOOK_EVENT] = [];
+  }
+  const groups = next.hooks[GATE_HOOK_EVENT];
+
+  if (before.duplicate && collapseDuplicates) {
+    for (const m of before.matches.slice(1).reverse()) {
+      groups[m.groupIndex].hooks.splice(m.hookIndex, 1);
+    }
+    for (let i = groups.length - 1; i >= 0; i -= 1) {
+      if (Array.isArray(groups[i]?.hooks) && groups[i].hooks.length === 0) {
+        groups.splice(i, 1);
+      }
+    }
+    changes.push({
+      kind: 'collapse_duplicate',
+      hookEvent: GATE_HOOK_EVENT,
+      removed: before.count - 1,
+      detail: `${GATE_HOOK_EVENT} had ${before.count} idea-base merge-gate registrations; keeping one.`,
+    });
+  } else if (!before.present) {
+    groups.push({
+      matcher: GATE_HOOK_MATCHER,
+      hooks: [
+        {
+          type: 'command',
+          command: GATE_HOOK_COMMAND,
+          timeout: GATE_HOOK_TIMEOUT_SECONDS,
+        },
+      ],
+    });
+    changes.push({
+      kind: 'add_gate_hook',
+      hookEvent: GATE_HOOK_EVENT,
+      detail: `register ${GATE_HOOK_EVENT} (${GATE_HOOK_MATCHER}) -> ${GATE_HOOK_COMMAND}`,
+    });
+  }
+
+  return { next, changes, idempotent: changes.length === 0 };
 }
