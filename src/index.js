@@ -913,7 +913,7 @@ const tools = [
   },
   {
     name: 'stop_working',
-    description: 'Stop working on a task: close your open work session with a UTC end instant, and drop the "actively working" flag (you stay assigned).\n\nTHIS IS WHAT LOGS YOUR TIME, and you supply no number. Closing the session writes the task\'s time entry from the session\'s measured worked duration — computed by the database from the recorded start and end instants, minus any waiting_on_human pause — and the response tells you the entry it wrote. Do NOT call log_time afterwards: the time is already recorded, and a hand entry on a task that already has measured time is refused. A session shorter than half a minute rounds to zero and logs nothing rather than being rounded up, and the response says so.\n\nRequires an open session — if you have none this FAILS and writes nothing, rather than inventing a session with no start. Call start_working first.\n\nThis ENDS the session. If you are only waiting on something and intend to carry on afterwards, use pause_working instead: a pause keeps the session open and records why you stopped, which is what decides whether the interval counts as worked time.\n\nOptionally capture your state on the way out: pass `note` to append a work note and/or `resume_context` to overwrite the resume block, so the next session can pick up where you left off.',
+    description: 'Stop working on a task: close your open work session with a UTC end instant, and drop the "actively working" flag (you stay assigned).\n\nTHIS IS WHAT LOGS YOUR TIME, and you supply no number. Closing the session writes the task\'s time entry from the session\'s measured worked duration — computed by the database from the recorded start and end instants, minus any waiting_on_human pause — and the response tells you the entry it wrote. Do NOT call log_time afterwards: the time is already recorded, and a hand entry on a task that already has measured time is refused. A session shorter than half a minute rounds to zero and logs nothing rather than being rounded up, and the response says so.\n\nRequires an open session — if you have none this FAILS and writes nothing, rather than inventing a session with no start. Call start_working first.\n\nThis ENDS the session. If you are only waiting on something and intend to carry on afterwards, use pause_working instead: a pause keeps the session open and records why you stopped, which is what decides whether the interval counts as worked time.\n\nOptionally capture your state on the way out: pass `note` to append a work note, `resume_context` (capped at 600 characters — put long logs in `note` / `add_work_note`) to overwrite the resume block, and/or structured handoff fields (`handoff_changed`, `handoff_preview_url`, `handoff_needs_human`) so the next session or human reviewer can pick up immediately.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -926,8 +926,20 @@ const tools = [
           description: 'Optional work note to append before stopping (what you did, what is next).',
         },
         resume_context: {
-          type: 'string',
-          description: 'Optional resume-context block to overwrite before stopping (current state / next steps / where to look).',
+          type: ['string', 'null'],
+          description: 'Optional resume-context block to overwrite before stopping (<= 600 characters; server rejects > 600 chars with 400 RESUME_CONTEXT_TOO_LONG). Pass "" or null to clear.',
+        },
+        handoff_changed: {
+          type: ['string', 'null'],
+          description: 'Optional concise summary of what changed in this work session (<= 600 chars). Pass "" or null to clear.',
+        },
+        handoff_preview_url: {
+          type: ['string', 'null'],
+          description: 'Optional http:// or https:// preview/PR/staging URL for human review (<= 500 chars). Pass "" or null to clear.',
+        },
+        handoff_needs_human: {
+          type: ['string', 'null'],
+          description: 'Optional concise decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
         },
       },
       required: ['task_id'],
@@ -1016,20 +1028,32 @@ const tools = [
   },
   {
     name: 'set_resume_context',
-    description: 'Set (overwrite) the task\'s resume context — a single pinned block describing the current state, what is done, what is next, and where to look. This is read first when a work session restarts cold (e.g. via start_working) so you can re-orient immediately. Update it at the end of a work session.',
+    description: 'Set (overwrite) the task\'s resume context and/or structured handoff fields (`handoff_changed`, `handoff_preview_url`, `handoff_needs_human`). `context` (`resume_context`) is capped at 600 characters on new writes (server rejects > 600 chars with 400 RESUME_CONTEXT_TOO_LONG — put detailed logs in `add_work_note`). This is read first when a work session restarts cold (e.g. via start_working) so you can re-orient immediately. Update it at the end of a work session.',
     inputSchema: {
       type: 'object',
       properties: {
         task_id: {
           type: 'number',
-          description: 'The ID of the task to set resume context for',
+          description: 'The ID of the task to set resume context / handoff fields for',
         },
         context: {
-          type: 'string',
-          description: 'The resume-context text (markdown ok): current state / next steps / where to look.',
+          type: ['string', 'null'],
+          description: 'The resume-context text (markdown ok, <= 600 characters): current state / next steps / where to look. Pass "" or null to clear.',
+        },
+        handoff_changed: {
+          type: ['string', 'null'],
+          description: 'Optional concise summary of what changed (<= 600 chars). Pass "" or null to clear.',
+        },
+        handoff_preview_url: {
+          type: ['string', 'null'],
+          description: 'Optional http:// or https:// preview/PR/staging URL (<= 500 chars). Pass "" or null to clear.',
+        },
+        handoff_needs_human: {
+          type: ['string', 'null'],
+          description: 'Optional concise decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
         },
       },
-      required: ['task_id', 'context'],
+      required: ['task_id'],
     },
   },
   // Products tools
@@ -1957,6 +1981,17 @@ const toolHandlers = {
     try {
       const task = await apiRequest(`/tasks/${task_id}`);
       const lines = [];
+      const handoffLines = [];
+      const needsHumanSummary = task.needs_human_summary
+        || (task.handoff_needs_human && !/^(?:none|n\/a|na)$/i.test(String(task.handoff_needs_human).trim())
+          ? String(task.handoff_needs_human).trim()
+          : null);
+      if (needsHumanSummary) handoffLines.push(`NEEDS HUMAN: ${needsHumanSummary}`);
+      if (task.handoff_changed) handoffLines.push(`Changed: ${task.handoff_changed}`);
+      if (task.handoff_preview_url) handoffLines.push(`Preview URL: ${task.handoff_preview_url}`);
+      if (handoffLines.length) {
+        lines.push(`\n--- Handoff ---\n${handoffLines.join('\n')}`);
+      }
       if (task.resume_context) {
         const by = task.resume_context_author_kind === 'ai' ? 'AI Agent' : 'human';
         lines.push(`\n--- Resume context (last set by ${by}) ---\n${task.resume_context}`);
@@ -1990,7 +2025,7 @@ const toolHandlers = {
     };
   },
 
-  async stop_working({ task_id, note, resume_context }) {
+  async stop_working({ task_id, note, resume_context, handoff_changed, handoff_preview_url, handoff_needs_human }) {
     const captured = [];
     if (note && note.trim()) {
       await apiRequest(`/tasks/${task_id}/activity`, {
@@ -1999,12 +2034,20 @@ const toolHandlers = {
       });
       captured.push('work note');
     }
-    if (resume_context !== undefined && resume_context !== null) {
+    const handoffPayload = {};
+    if (resume_context !== undefined) handoffPayload.resume_context = resume_context;
+    if (handoff_changed !== undefined) handoffPayload.handoff_changed = handoff_changed;
+    if (handoff_preview_url !== undefined) handoffPayload.handoff_preview_url = handoff_preview_url;
+    if (handoff_needs_human !== undefined) handoffPayload.handoff_needs_human = handoff_needs_human;
+    if (Object.keys(handoffPayload).length > 0) {
       await apiRequest(`/tasks/${task_id}`, {
         method: 'PUT',
-        body: JSON.stringify({ resume_context }),
+        body: JSON.stringify(handoffPayload),
       });
-      captured.push('resume context');
+      if (resume_context !== undefined) captured.push('resume context');
+      if (handoff_changed !== undefined || handoff_preview_url !== undefined || handoff_needs_human !== undefined) {
+        captured.push('handoff fields');
+      }
     }
 
     // Close the session BEFORE dropping presence, so a task with no open
@@ -2150,16 +2193,24 @@ const toolHandlers = {
     };
   },
 
-  async set_resume_context({ task_id, context }) {
+  async set_resume_context({ task_id, context, handoff_changed, handoff_preview_url, handoff_needs_human }) {
+    const body = {};
+    if (context !== undefined) body.resume_context = context;
+    if (handoff_changed !== undefined) body.handoff_changed = handoff_changed;
+    if (handoff_preview_url !== undefined) body.handoff_preview_url = handoff_preview_url;
+    if (handoff_needs_human !== undefined) body.handoff_needs_human = handoff_needs_human;
+    if (Object.keys(body).length === 0) {
+      throw new Error('Provide at least one of context, handoff_changed, handoff_preview_url, or handoff_needs_human.');
+    }
     await apiRequest(`/tasks/${task_id}`, {
       method: 'PUT',
-      body: JSON.stringify({ resume_context: context }),
+      body: JSON.stringify(body),
     });
     return {
       content: [
         {
           type: 'text',
-          text: `Resume context updated for task #${task_id} (as ${AGENT_ID}). The next session that calls start_working will read this first.`,
+          text: `Resume context / handoff updated for task #${task_id} (as ${AGENT_ID}). The next session that calls start_working will read this first.`,
         },
       ],
     };
@@ -2339,7 +2390,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.15.0',
+    version: '2.16.0',
   },
   {
     capabilities: {
