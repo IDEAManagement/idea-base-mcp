@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.16.0 — 2026-12-18
+
+**Structured handoff fields and 600-character `resume_context` cap.** Tracks
+[idea-base.us#545](https://github.com/IDEAManagement/idea-base.us/issues/545) /
+task #991489 (Phase 2 Priority 1).
+
+### Added
+
+- **`set_resume_context`** and **`stop_working`** now accept optional structured
+  handoff fields: `handoff_changed`, `handoff_preview_url`, and
+  `handoff_needs_human` (each accepts a string, `""`, or `null` to clear), and
+  document the 600-character limit on `resume_context`.
+- **`start_working`** orientation output now surfaces `NEEDS HUMAN`, `Changed`,
+  and `Preview URL` alongside `resume_context`.
+
 ## 2.15.0 — 2026-12-15
 
 **Per-product sprint auto-rollover time and timezone.** Tracks
