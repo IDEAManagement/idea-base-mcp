@@ -178,11 +178,10 @@ test('start_working surfaces structured handoff fields alongside resume_context'
   assert.match(text, /Ready for final deploy\./);
 });
 
-test('package.json, package-lock.json, and serverInfo.version all match 2.16.0', () => {
+test('package.json, package-lock.json, and serverInfo.version stay in sync', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', repo), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('package-lock.json', repo), 'utf8'));
-  assert.equal(pkg.version, '2.16.0');
-  assert.equal(lock.version, '2.16.0');
-  assert.equal(lock.packages?.['']?.version, '2.16.0');
-  assert.match(SRC, /version:\s*'2\.16\.0'/);
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages?.['']?.version, pkg.version);
+  assert.match(SRC, new RegExp(`version:\\s*'${pkg.version.replace(/\./g, '\\.')}'`));
 });

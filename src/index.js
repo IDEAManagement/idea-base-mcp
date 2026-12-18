@@ -550,8 +550,8 @@ const tools = [
         },
         verification_mode: {
           type: 'string',
-          enum: ['manual', 'ai_review', 'ci_required', 'all'],
-          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
+          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
         },
         github_pr_url: {
           type: 'string',
@@ -634,8 +634,8 @@ const tools = [
         },
         verification_mode: {
           type: 'string',
-          enum: ['manual', 'ai_review', 'ci_required', 'all'],
-          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
+          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
         },
         github_pr_url: {
           type: 'string',
@@ -792,6 +792,59 @@ const tools = [
         },
       },
       required: ['task_id', 'agreed'],
+    },
+  },
+  {
+    name: 'record_verification_check',
+    description: 'Record a structured runtime verification check row (PASS or FAIL) for one acceptance criterion on a task (POST /api/tasks/:id/checks). Costs ZERO AI credits and powers the "criteria_verified" close gate.\n\nSEPARATION OF DUTIES IS ENFORCED SERVER-SIDE on the authenticated API key owner (never X-On-Behalf-Of): if the authenticated user/agent ran a work session or was activated as a worker on this task, the server refuses with 403 SELF_VERIFICATION_FORBIDDEN. Run this tool with an independent verifier identity (e.g., a separate verifier agent key created via create_agent + issue_agent_key, or a reviewer who did not work the task).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: {
+          type: 'number',
+          description: 'The ID of the task being verified.',
+        },
+        criterion: {
+          type: 'string',
+          description: 'The acceptance criterion being graded (exact text, numbered line, or criterion index like "1").',
+        },
+        status: {
+          type: 'string',
+          enum: ['PASS', 'FAIL'],
+          description: 'Verification verdict for this criterion: PASS or FAIL.',
+        },
+        surface: {
+          type: 'string',
+          description: 'Optional environment/surface verified (e.g. "production", "local", "npm-tarball", "d1").',
+        },
+        preview_url: {
+          type: 'string',
+          description: 'Optional http:// or https:// URL of the verified surface or preview.',
+        },
+        head_sha: {
+          type: 'string',
+          description: 'Optional git commit SHA (7-40 hex chars) verified. When the task has a linked github_pr_url, the criteria_verified gate checks this against the PR\'s current head SHA.',
+        },
+        evidence: {
+          type: 'string',
+          description: 'Optional concrete runtime evidence observed (HTTP status, DOM observation, query output, test count).',
+        },
+      },
+      required: ['task_id', 'criterion', 'status'],
+    },
+  },
+  {
+    name: 'list_verification_checks',
+    description: 'List all recorded structured runtime verification check rows for a task (newest first) along with the derived summary (latest verdict per criterion, passed/failed counts, missing criteria, and stale-SHA flag if applicable). Costs ZERO AI credits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: {
+          type: 'number',
+          description: 'The ID of the task whose verification checks to list.',
+        },
+      },
+      required: ['task_id'],
     },
   },
   {
@@ -1810,6 +1863,63 @@ const toolHandlers = {
     };
   },
 
+  async record_verification_check({ task_id, criterion, status, surface, preview_url, head_sha, evidence }) {
+    const body = { criterion, status };
+    if (surface !== undefined) body.surface = surface;
+    if (preview_url !== undefined) body.preview_url = preview_url;
+    if (head_sha !== undefined) body.head_sha = head_sha;
+    if (evidence !== undefined) body.evidence = evidence;
+
+    let result;
+    try {
+      result = await apiRequest(`/tasks/${task_id}/checks`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      const msg = String(error?.message || error);
+      if (/SELF_VERIFICATION_FORBIDDEN/.test(msg) || /Self-verification forbidden/i.test(msg)) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `REFUSED (SELF_VERIFICATION_FORBIDDEN) — the authenticated identity that worked on task ${task_id} cannot record verification checks for it.\n\n${msg}\n\n` +
+                    'Use an independent verifier identity (e.g. a dedicated verifier agent key issued via create_agent + issue_agent_key, or a reviewer who did not work the task).',
+            },
+          ],
+          isError: true,
+        };
+      }
+      throw error;
+    }
+
+    const check = result?.check || {};
+    const summary = result?.summary || {};
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Recorded ${check.status || status} verification check #${check.id ?? '?'} on task #${task_id} for "${check.criterion || criterion}" ` +
+                `(verifier: ${check.verifier_name || check.verifier_user_id || 'authenticated user'}; ` +
+                `summary: ${summary.passed_count ?? 0} passed, ${summary.failed_count ?? 0} failed).\n\n` +
+                JSON.stringify(result, null, 2),
+        },
+      ],
+    };
+  },
+
+  async list_verification_checks({ task_id }) {
+    const result = await apiRequest(`/tasks/${task_id}/checks`);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(result, null, 2),
+        },
+      ],
+    };
+  },
+
   async log_time({ task_id, minutes, notes, date }) {
     // The backend refuses an agent's hand entry on a task that already has
     // measured time (409 MEASURED_TIME_EXISTS) and refuses a negative entry
@@ -2390,7 +2500,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.16.0',
+    version: '2.17.0',
   },
   {
     capabilities: {
