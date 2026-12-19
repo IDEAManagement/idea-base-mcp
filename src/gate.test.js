@@ -63,16 +63,16 @@ const {
 } = await import('./setup.js');
 
 // ===========================================================================
-describe('packaging & version sync (v2.18.0)', () => {
-  test('package.json, package-lock.json, and serverInfo.version all match 2.18.0', () => {
+describe('packaging & version sync', () => {
+  test('package.json, package-lock.json, and serverInfo.version stay in sync', () => {
     const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
     const lock = JSON.parse(readFileSync(join(REPO, 'package-lock.json'), 'utf8'));
     const indexSrc = readFileSync(join(REPO, 'src/index.js'), 'utf8');
 
-    assert.equal(pkg.version, '2.18.0');
-    assert.equal(lock.version, '2.18.0');
-    assert.equal(lock.packages?.['']?.version, '2.18.0');
-    assert.ok(indexSrc.includes("version: '2.18.0'"), 'src/index.js serverInfo.version must be 2.18.0');
+    assert.ok(pkg.version, 'package.json version must be set');
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages?.['']?.version, pkg.version);
+    assert.ok(indexSrc.includes(`version: '${pkg.version}'`), `src/index.js serverInfo.version must match ${pkg.version}`);
   });
 
   test('package.json "files" array includes src/gate.js and SUBCOMMANDS includes gate', () => {

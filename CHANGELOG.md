@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.19.0 — 2026-12-19
+
+**Dogfooding friction quick-wins: `verify_task` 120s timeout, `list_work_notes`, compact sprint mutations, and create-tool parity.** Tracks
+[idea-base.us#559](https://github.com/IDEAManagement/idea-base.us/issues/559) /
+task #991515.
+
+### Added
+
+- **`list_work_notes(task_id, limit, offset)`**: reads `GET /api/tasks/:id/activity`,
+  filters to `work_note` entries, and returns paginated newest-first results
+  (`{ task_id, notes, total, limit, offset, has_more }`) so agents can read older
+  notes beyond `get_task`'s 5-note window.
+- **`get_task` `notes_limit`**: optional parameter (`1–100`) to fetch more than 5
+  recent work notes via `/activity` when needed.
+- **`create_task` `sprint_id`**: optional sprint ID forwarded to
+  `POST /api/projects/:id/tasks`.
+- **`create_project` `github_repo_url`**: optional repository URL forwarded to
+  `POST /api/projects`.
+
+### Changed
+
+- **`verify_task` HTTP timeout**: raised `apiRequest` abort timeout specifically
+  for `POST /tasks/:id/verify` from `30s` to `120s` (all other requests retain
+  the `30s` timeout).
+- **`add_tasks_to_sprint` & `remove_tasks_from_sprint`**: return a compact
+  `{ sprint_id, added/removed, already_present, refused, stats }` summary instead
+  of dumping the entire sprint task array.
+
 ## 2.18.0 — 2026-12-18
 
 **Tier 1 personal/consultant CLI merge gate (`idea-base-mcp gate`) and user-scope `~/.claude/settings.json` installer.** Tracks
