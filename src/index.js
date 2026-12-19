@@ -106,6 +106,9 @@ if (!API_KEY) {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+// GH #559 — POST /tasks/:id/verify runs Haiku prescreen + Sonnet PR diff review,
+// which routinely takes 35–65s on real PRs and tripped the 30s default timeout.
+const VERIFY_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 const MAX_ERROR_CHARS = 300;
 
@@ -250,12 +253,13 @@ function parseJsonBody(text, response) {
  * @param {boolean} [options.declareAgent=true] - send `X-On-Behalf-Of`.
  *   Pass false ONLY for an operation a person performs on their own tooling
  *   rather than work an agent did. See the note below.
+ * @param {number} [options.timeoutMs=REQUEST_TIMEOUT_MS] - per-request abort timeout.
  */
 async function apiRequest(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
+  const { declareAgent = true, timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const { declareAgent = true, ...fetchOptions } = options;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
   try {
@@ -295,7 +299,7 @@ async function apiRequest(endpoint, options = {}) {
   } catch (error) {
     clearTimeout(timer);
     if (error?.name === 'AbortError') {
-      throw new Error(`API request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
+      throw new Error(`API request timed out after ${timeoutMs / 1000}s`);
     }
     throw new Error(`API request failed: ${redact(error?.message || 'network error')}`);
   }
@@ -409,6 +413,10 @@ const tools = [
           type: 'number',
           description: 'Product this project belongs to. Required for a top-level project (no parent); omit for a sub-project. Find ids via list_products.',
         },
+        github_repo_url: {
+          type: 'string',
+          description: 'Optional GitHub repository URL for this project (e.g. https://github.com/owner/repo). Used for issue/PR linking and auto-deriving github_issue_url on tasks.',
+        },
       },
       required: ['name'],
     },
@@ -495,6 +503,10 @@ const tools = [
           type: 'number',
           description: 'The ID of the task to retrieve',
         },
+        notes_limit: {
+          type: 'number',
+          description: 'Optional maximum number of recent work notes to include (1-100). Defaults to the server\'s 5-note window; pass a larger number or use list_work_notes for paginated history.',
+        },
       },
       required: ['task_id'],
     },
@@ -556,16 +568,20 @@ const tools = [
         },
         sort_order: {
           type: 'number',
-          description: 'Position among the project\'s tasks (lower sorts first). NOT wired on the REST create path — POST /api/projects/:id/tasks always assigns MAX(sort_order)+1 and ignores this field on create. Set it after creation with update_task instead.',
+          description: 'Position among the project\'s tasks (lower sorts first). Omit to append at the end (MAX(sort_order)+1).',
         },
         is_milestone: {
           type: 'boolean',
-          description: 'Mark this task as a milestone, drawn differently on the Gantt view. NOT wired on the REST create path — POST /api/projects/:id/tasks does not accept this field; the column is left at its default (0). Set it after creation with update_task instead.',
+          description: 'Mark this task as a milestone, drawn differently on the Gantt view. Defaults to false.',
         },
         required_ci_checks: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Which named CI checks (matched case-insensitively as a substring of the check name) must pass for "ci_required"/"all" verification_mode to consider CI satisfied — e.g. ["build","test"]. Read by GET /api/tasks/:id/ci-status\'s resolveRequiredChecks (app/functions/api/tasks/[id]/ci-status.js:13-32), NOT by the GitHub webhook handler, which sets ci_status unconditionally from whichever single check/workflow event just arrived. Omit to leave unset (falls back to the project\'s own required_ci_checks, then to requiring every check). NOT wired on the REST create path — POST /api/projects/:id/tasks does not accept this field. Set it after creation with update_task instead.',
+          description: 'Which named CI checks (matched case-insensitively as a substring of the check name) must pass for "ci_required"/"all" verification_mode to consider CI satisfied — e.g. ["build","test"]. Omit to leave unset (falls back to the project\'s own required_ci_checks, then to requiring every check).',
+        },
+        sprint_id: {
+          type: 'number',
+          description: 'Optional sprint ID to commit this task into at creation time. Must be an open (planned or active) sprint belonging to the same product as the project.',
         },
         github_issue_id: {
           // GH #410 — this tool used to ACCEPT the field and silently drop it:
@@ -1052,6 +1068,28 @@ const tools = [
         },
       },
       required: ['task_id', 'note'],
+    },
+  },
+  {
+    name: 'list_work_notes',
+    description: 'List work notes on a task beyond get_task\'s 5-note cap. Reads GET /api/tasks/:id/activity, filters to work_note entries, and returns paginated newest-first results ({ task_id, notes, total, limit, offset, has_more }).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: {
+          type: 'number',
+          description: 'The ID of the task whose work notes to list',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of notes to return (1-100, default 20)',
+        },
+        offset: {
+          type: 'number',
+          description: 'Number of newest notes to skip for pagination (default 0)',
+        },
+      },
+      required: ['task_id'],
     },
   },
   {
@@ -1572,7 +1610,7 @@ const toolHandlers = {
     };
   },
 
-  async create_project({ name, description, parent_project_id, product_id }) {
+  async create_project({ name, description, parent_project_id, product_id, github_repo_url }) {
     const project = await apiRequest('/projects', {
       method: 'POST',
       body: JSON.stringify({
@@ -1580,6 +1618,7 @@ const toolHandlers = {
         description,
         parent_project_id,
         product_id,
+        github_repo_url,
       }),
     });
     return {
@@ -1647,8 +1686,17 @@ const toolHandlers = {
     };
   },
 
-  async get_task({ task_id }) {
+  async get_task({ task_id, notes_limit }) {
     const task = await apiRequest(`/tasks/${task_id}`);
+    if (notes_limit !== undefined && Number(notes_limit) > 5) {
+      const cap = Math.min(100, Math.max(1, Math.floor(Number(notes_limit))));
+      const activity = await apiRequest(`/tasks/${task_id}/activity`);
+      const workNotes = (Array.isArray(activity) ? activity : [])
+        .filter((e) => e?.event_type === 'work_note')
+        .reverse()
+        .slice(0, cap);
+      task.recent_work_notes = workNotes;
+    }
     return {
       content: [
         {
@@ -1659,18 +1707,7 @@ const toolHandlers = {
     };
   },
 
-  async create_task({ project_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, parent_task_id, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, github_issue_id, github_issue_url }) {
-    // sort_order, is_milestone and required_ci_checks are forwarded for parity
-    // with update_task, but POST /api/projects/:id/tasks does not destructure
-    // any of the three — it always assigns MAX(sort_order)+1 and leaves
-    // is_milestone/required_ci_checks at their column defaults. Sending them
-    // here is a silent no-op on create; use update_task right after to set them.
-    //
-    // github_issue_id/github_issue_url are NOT silent no-ops — the REST path
-    // destructures and inserts both (GH #410) — so they are forwarded as
-    // given rather than guarded behind `!== undefined` like update_task does:
-    // there is no prior value on a brand-new task for an absent key to leave
-    // alone, so JSON.stringify simply omits an undefined field here.
+  async create_task({ project_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, parent_task_id, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, sprint_id, github_issue_id, github_issue_url }) {
     const task = await apiRequest(`/projects/${project_id}/tasks`, {
       method: 'POST',
       body: JSON.stringify({
@@ -1688,6 +1725,7 @@ const toolHandlers = {
         sort_order,
         is_milestone,
         required_ci_checks,
+        sprint_id,
         github_issue_id,
         github_issue_url,
       }),
@@ -1823,6 +1861,7 @@ const toolHandlers = {
     const result = await apiRequest(`/tasks/${task_id}/verify`, {
       method: 'POST',
       body: JSON.stringify(body),
+      timeoutMs: VERIFY_REQUEST_TIMEOUT_MS,
     });
 
     const billingNote = result.billing?.type === 'ai_credit_overage'
@@ -2285,6 +2324,50 @@ const toolHandlers = {
     };
   },
 
+  async list_work_notes({ task_id, limit = 20, offset = 0 }) {
+    const safeLimit = Math.min(100, Math.max(1, Math.floor(Number(limit) || 20)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const activity = await apiRequest(`/tasks/${task_id}/activity`);
+    // Activity is returned oldest-first (created_at ASC, id ASC); reverse to
+    // return newest-first so offset=0 yields the most recent work notes.
+    const allNotes = (Array.isArray(activity) ? activity : [])
+      .filter((e) => e?.event_type === 'work_note')
+      .reverse()
+      .map((e) => {
+        let noteText = '';
+        if (typeof e.event_data === 'string') {
+          try {
+            const parsed = JSON.parse(e.event_data);
+            noteText = parsed?.note ?? e.event_data;
+          } catch {
+            noteText = e.event_data;
+          }
+        } else if (e.event_data && typeof e.event_data === 'object') {
+          noteText = e.event_data.note ?? JSON.stringify(e.event_data);
+        }
+        return {
+          id: e.id,
+          note: noteText,
+          created_at: e.created_at,
+          is_internal: Boolean(e.is_internal),
+          author_kind: e.author_kind ?? null,
+          author_name: e.author_name ?? 'Unknown',
+        };
+      });
+
+    const total = allNotes.length;
+    const notes = allNotes.slice(safeOffset, safeOffset + safeLimit);
+    const has_more = safeOffset + notes.length < total;
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ task_id, notes, total, limit: safeLimit, offset: safeOffset, has_more }, null, 2),
+        },
+      ],
+    };
+  },
+
   async add_comment({ task_id, comment, is_internal = false }) {
     const saved = await apiRequest(`/tasks/${task_id}/comments`, {
       method: 'POST',
@@ -2362,7 +2445,16 @@ const toolHandlers = {
       method: 'POST',
       body: JSON.stringify({ task_ids }),
     });
-    return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    // GH #559 — return a compact mutation summary rather than dumping every
+    // task row in the sprint (349+ lines of noise on active sprints).
+    const summary = {
+      sprint_id: data.sprint_id ?? sprint_id,
+      added: data.added ?? [],
+      already_present: data.already_present ?? [],
+      refused: data.refused ?? [],
+      stats: data.stats ?? null,
+    };
+    return { content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }] };
   },
 
   async remove_tasks_from_sprint({ sprint_id, task_ids }) {
@@ -2370,7 +2462,14 @@ const toolHandlers = {
       method: 'DELETE',
       body: JSON.stringify({ task_ids }),
     });
-    return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    const summary = {
+      sprint_id: data.sprint_id ?? sprint_id,
+      removed: data.removed ?? 0,
+      already_present: data.already_present ?? [],
+      refused: data.refused ?? [],
+      stats: data.stats ?? null,
+    };
+    return { content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }] };
   },
 
   async close_sprint({ sprint_id, carry_to_sprint_id }) {
@@ -2497,7 +2596,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.18.0',
+    version: '2.19.0',
   },
   {
     capabilities: {
