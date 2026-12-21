@@ -78,14 +78,14 @@ function mockFetch(handler) {
 }
 const bodyOf = (call) => (call.options?.body ? JSON.parse(call.options.body) : null);
 
-describe('version sync (v2.19.0)', () => {
-  test('package.json, package-lock.json, and serverInfo.version all match 2.19.0', () => {
+describe('version sync', () => {
+  test('package.json, package-lock.json, and serverInfo.version stay in sync', () => {
     const pkg = JSON.parse(readFileSync(join(REPO_PATH, 'package.json'), 'utf8'));
     const lock = JSON.parse(readFileSync(join(REPO_PATH, 'package-lock.json'), 'utf8'));
-    assert.equal(pkg.version, '2.19.0');
-    assert.equal(lock.version, '2.19.0');
-    assert.equal(lock.packages?.['']?.version, '2.19.0');
-    assert.ok(SRC.includes("version: '2.19.0'"), 'src/index.js serverInfo.version must be 2.19.0');
+    assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages?.['']?.version, pkg.version);
+    assert.ok(SRC.includes(`version: '${pkg.version}'`), `src/index.js serverInfo.version must match ${pkg.version}`);
   });
 });
 

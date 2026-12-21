@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.20.0 — 2026-12-21
+
+**Plain-English "Why" & Decision Context across handoff and task tools.** Tracks
+[idea-base.us#571](https://github.com/IDEAManagement/idea-base.us/issues/571) /
+task #991535.
+
+### Added
+
+- **`handoff_why` (`<= 300` chars)** optional parameter on `set_resume_context`,
+  `stop_working`, `create_task`, and `update_task` so agents capture the
+  plain-English user/business reason a task exists alongside the exact decision
+  needed (`handoff_needs_human`).
+- **`start_working` orientation**: surfaces `Why: <summary>` right above
+  `NEEDS HUMAN:` in the `--- Handoff ---` block (resolving `why_summary` /
+  `handoff_why_resolved` / `handoff_why`).
+- **Plain-English `Why:` + `Needs Tadd:` handoff convention** documented in
+  tool schemas (`set_resume_context`, `stop_working`, `create_task`,
+  `update_task`, `get_task`) and `README.md`.
+
 ## 2.19.0 — 2026-12-19
 
 **Dogfooding friction quick-wins: `verify_task` 120s timeout, `list_work_notes`, compact sprint mutations, and create-tool parity.** Tracks
