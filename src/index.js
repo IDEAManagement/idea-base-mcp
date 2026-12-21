@@ -495,7 +495,7 @@ const tools = [
   },
   {
     name: 'get_task',
-    description: 'Get detailed information about a specific task including description, acceptance criteria, time entries, and status.',
+    description: 'Get detailed information about a specific task including description, acceptance criteria, time entries, status, and handoff context (`handoff_why`, resolved `why_summary`/`why_source`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -599,6 +599,10 @@ const tools = [
           type: 'string',
           description: 'Full URL of the GitHub issue this task tracks, set at creation. Set it alongside github_issue_id so the two cannot disagree.',
         },
+        handoff_why: {
+          type: ['string', 'null'],
+          description: 'Optional plain-English explanation of WHY this task exists — the user or business problem/trade-off (<= 300 chars), so a human reviewer can decide in 5 seconds without decoding technical jargon.',
+        },
       },
       required: ['project_id', 'title'],
     },
@@ -653,6 +657,10 @@ const tools = [
         github_pr_url: {
           type: 'string',
           description: 'URL of the GitHub Pull Request implementing this task. Used to fetch the PR diff for AI verification and to match incoming CI status back to this task. Pass an empty string to clear it.',
+        },
+        handoff_why: {
+          type: ['string', 'null'],
+          description: 'Optional plain-English explanation of WHY this task exists — the user or business problem/trade-off (<= 300 chars). Pass "" or null to clear.',
         },
         sort_order: {
           type: 'number',
@@ -979,7 +987,7 @@ const tools = [
   },
   {
     name: 'stop_working',
-    description: 'Stop working on a task: close your open work session with a UTC end instant, and drop the "actively working" flag (you stay assigned).\n\nTHIS IS WHAT LOGS YOUR TIME, and you supply no number. Closing the session writes the task\'s time entry from the session\'s measured worked duration — computed by the database from the recorded start and end instants, minus any waiting_on_human pause — and the response tells you the entry it wrote. Do NOT call log_time afterwards: the time is already recorded, and a hand entry on a task that already has measured time is refused. A session shorter than half a minute rounds to zero and logs nothing rather than being rounded up, and the response says so.\n\nRequires an open session — if you have none this FAILS and writes nothing, rather than inventing a session with no start. Call start_working first.\n\nThis ENDS the session. If you are only waiting on something and intend to carry on afterwards, use pause_working instead: a pause keeps the session open and records why you stopped, which is what decides whether the interval counts as worked time.\n\nOptionally capture your state on the way out: pass `note` to append a work note, `resume_context` (capped at 600 characters — put long logs in `note` / `add_work_note`) to overwrite the resume block, and/or structured handoff fields (`handoff_changed`, `handoff_preview_url`, `handoff_needs_human`) so the next session or human reviewer can pick up immediately.',
+    description: 'Stop working on a task: close your open work session with a UTC end instant, and drop the "actively working" flag (you stay assigned).\n\nTHIS IS WHAT LOGS YOUR TIME, and you supply no number. Closing the session writes the task\'s time entry from the session\'s measured worked duration — computed by the database from the recorded start and end instants, minus any waiting_on_human pause — and the response tells you the entry it wrote. Do NOT call log_time afterwards: the time is already recorded, and a hand entry on a task that already has measured time is refused. A session shorter than half a minute rounds to zero and logs nothing rather than being rounded up, and the response says so.\n\nRequires an open session — if you have none this FAILS and writes nothing, rather than inventing a session with no start. Call start_working first.\n\nThis ENDS the session. If you are only waiting on something and intend to carry on afterwards, use pause_working instead: a pause keeps the session open and records why you stopped, which is what decides whether the interval counts as worked time.\n\nOptionally capture your state on the way out: pass `note` to append a work note, `resume_context` (capped at 600 characters — put long logs in `note` / `add_work_note`) to overwrite the resume block, and/or structured handoff fields (`handoff_why`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`) so the next session or human reviewer can decide in 5 seconds. Plain-English handoff convention: set `handoff_why` (<= 300 chars) + `handoff_needs_human` (<= 400 chars), or start `resume_context` with `Why: <plain-English business/user problem>` and `Needs Tadd: <decision needed>` (the server auto-extracts `Why:` when `handoff_why` is omitted).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -993,7 +1001,11 @@ const tools = [
         },
         resume_context: {
           type: ['string', 'null'],
-          description: 'Optional resume-context block to overwrite before stopping (<= 600 characters; server rejects > 600 chars with 400 RESUME_CONTEXT_TOO_LONG). Pass "" or null to clear.',
+          description: 'Optional resume-context block to overwrite before stopping (<= 600 characters; server rejects > 600 chars with 400 RESUME_CONTEXT_TOO_LONG). Convention when omitting structured fields: "Why: <plain-English problem>\\nChanged: ...\\nPreview: ...\\nNeeds Tadd: <decision>". Pass "" or null to clear.',
+        },
+        handoff_why: {
+          type: ['string', 'null'],
+          description: 'Optional plain-English explanation of WHY this task exists — the user or business problem/trade-off (<= 300 chars), shown above the decision buttons on Needs Me & Shop Floor. Pass "" or null to clear.',
         },
         handoff_changed: {
           type: ['string', 'null'],
@@ -1005,7 +1017,7 @@ const tools = [
         },
         handoff_needs_human: {
           type: ['string', 'null'],
-          description: 'Optional concise decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
+          description: 'Optional concise plain-English decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
         },
       },
       required: ['task_id'],
@@ -1116,7 +1128,7 @@ const tools = [
   },
   {
     name: 'set_resume_context',
-    description: 'Set (overwrite) the task\'s resume context and/or structured handoff fields (`handoff_changed`, `handoff_preview_url`, `handoff_needs_human`). `context` (`resume_context`) is capped at 600 characters on new writes (server rejects > 600 chars with 400 RESUME_CONTEXT_TOO_LONG — put detailed logs in `add_work_note`). This is read first when a work session restarts cold (e.g. via start_working) so you can re-orient immediately. Update it at the end of a work session.',
+    description: 'Set (overwrite) the task\'s resume context and/or structured handoff fields (`handoff_why`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`). `context` (`resume_context`) is capped at 600 characters and `handoff_why` is capped at 300 characters on new writes (put detailed logs in `add_work_note`). Plain-English handoff convention: supply `handoff_why` (user/business problem in plain English) + `handoff_needs_human` (exact decision needed), or write `Why: ...\\nChanged: ...\\nPreview: ...\\nNeeds Tadd: ...` in `context` so the server auto-extracts `Why:` and `Decision Needed` for Needs Me & Shop Floor. Read first when a work session restarts cold (via `start_working`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1126,7 +1138,11 @@ const tools = [
         },
         context: {
           type: ['string', 'null'],
-          description: 'The resume-context text (markdown ok, <= 600 characters): current state / next steps / where to look. Pass "" or null to clear.',
+          description: 'The resume-context text (markdown ok, <= 600 characters): current state / next steps / where to look. Convention: "Why: <plain-English problem>\\nChanged: ...\\nPreview: ...\\nNeeds Tadd: <decision>". Pass "" or null to clear.',
+        },
+        handoff_why: {
+          type: ['string', 'null'],
+          description: 'Optional plain-English explanation of WHY this task exists — the user or business problem/trade-off (<= 300 chars), shown above decision buttons on Needs Me & Shop Floor. Pass "" or null to clear.',
         },
         handoff_changed: {
           type: ['string', 'null'],
@@ -1138,7 +1154,7 @@ const tools = [
         },
         handoff_needs_human: {
           type: ['string', 'null'],
-          description: 'Optional concise decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
+          description: 'Optional concise plain-English decision needed from a human (<= 400 chars). Non-empty values (other than "none"/"n/a") surface this task in the IDEA Base Needs Human queue. Pass "" or null to clear.',
         },
       },
       required: ['task_id'],
@@ -1707,7 +1723,7 @@ const toolHandlers = {
     };
   },
 
-  async create_task({ project_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, parent_task_id, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, sprint_id, github_issue_id, github_issue_url }) {
+  async create_task({ project_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, parent_task_id, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, sprint_id, github_issue_id, github_issue_url, handoff_why }) {
     const task = await apiRequest(`/projects/${project_id}/tasks`, {
       method: 'POST',
       body: JSON.stringify({
@@ -1728,6 +1744,7 @@ const toolHandlers = {
         sprint_id,
         github_issue_id,
         github_issue_url,
+        ...(handoff_why !== undefined ? { handoff_why } : {}),
       }),
     });
     return {
@@ -1740,7 +1757,7 @@ const toolHandlers = {
     };
   },
 
-  async update_task({ task_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, blocked_by, blocked_reason, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, parent_task_id, github_issue_id, github_issue_url }) {
+  async update_task({ task_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, blocked_by, blocked_reason, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, parent_task_id, github_issue_id, github_issue_url, handoff_why }) {
     // Only forward what the caller actually named. An absent key leaves the
     // field alone; an explicitly empty string is how a date, the assignee or
     // the PR link is cleared, and blocked_by is a REPLACE so an explicit []
@@ -1771,6 +1788,7 @@ const toolHandlers = {
     if (parent_task_id !== undefined) updates.parent_task_id = parent_task_id;
     if (github_issue_id !== undefined) updates.github_issue_id = github_issue_id;
     if (github_issue_url !== undefined) updates.github_issue_url = github_issue_url;
+    if (handoff_why !== undefined) updates.handoff_why = handoff_why;
 
     const task = await apiRequest(`/tasks/${task_id}`, {
       method: 'PUT',
@@ -2128,10 +2146,12 @@ const toolHandlers = {
       const task = await apiRequest(`/tasks/${task_id}`);
       const lines = [];
       const handoffLines = [];
+      const whySummary = (task.why_summary || task.handoff_why_resolved || task.handoff_why || '').trim();
       const needsHumanSummary = task.needs_human_summary
         || (task.handoff_needs_human && !/^(?:none|n\/a|na)$/i.test(String(task.handoff_needs_human).trim())
           ? String(task.handoff_needs_human).trim()
           : null);
+      if (whySummary) handoffLines.push(`Why: ${whySummary}`);
       if (needsHumanSummary) handoffLines.push(`NEEDS HUMAN: ${needsHumanSummary}`);
       if (task.handoff_changed) handoffLines.push(`Changed: ${task.handoff_changed}`);
       if (task.handoff_preview_url) handoffLines.push(`Preview URL: ${task.handoff_preview_url}`);
@@ -2171,7 +2191,7 @@ const toolHandlers = {
     };
   },
 
-  async stop_working({ task_id, note, resume_context, handoff_changed, handoff_preview_url, handoff_needs_human }) {
+  async stop_working({ task_id, note, resume_context, handoff_why, handoff_changed, handoff_preview_url, handoff_needs_human }) {
     const captured = [];
     if (note && note.trim()) {
       await apiRequest(`/tasks/${task_id}/activity`, {
@@ -2182,6 +2202,7 @@ const toolHandlers = {
     }
     const handoffPayload = {};
     if (resume_context !== undefined) handoffPayload.resume_context = resume_context;
+    if (handoff_why !== undefined) handoffPayload.handoff_why = handoff_why;
     if (handoff_changed !== undefined) handoffPayload.handoff_changed = handoff_changed;
     if (handoff_preview_url !== undefined) handoffPayload.handoff_preview_url = handoff_preview_url;
     if (handoff_needs_human !== undefined) handoffPayload.handoff_needs_human = handoff_needs_human;
@@ -2191,7 +2212,7 @@ const toolHandlers = {
         body: JSON.stringify(handoffPayload),
       });
       if (resume_context !== undefined) captured.push('resume context');
-      if (handoff_changed !== undefined || handoff_preview_url !== undefined || handoff_needs_human !== undefined) {
+      if (handoff_why !== undefined || handoff_changed !== undefined || handoff_preview_url !== undefined || handoff_needs_human !== undefined) {
         captured.push('handoff fields');
       }
     }
@@ -2383,14 +2404,15 @@ const toolHandlers = {
     };
   },
 
-  async set_resume_context({ task_id, context, handoff_changed, handoff_preview_url, handoff_needs_human }) {
+  async set_resume_context({ task_id, context, handoff_why, handoff_changed, handoff_preview_url, handoff_needs_human }) {
     const body = {};
     if (context !== undefined) body.resume_context = context;
+    if (handoff_why !== undefined) body.handoff_why = handoff_why;
     if (handoff_changed !== undefined) body.handoff_changed = handoff_changed;
     if (handoff_preview_url !== undefined) body.handoff_preview_url = handoff_preview_url;
     if (handoff_needs_human !== undefined) body.handoff_needs_human = handoff_needs_human;
     if (Object.keys(body).length === 0) {
-      throw new Error('Provide at least one of context, handoff_changed, handoff_preview_url, or handoff_needs_human.');
+      throw new Error('Provide at least one of context, handoff_why, handoff_changed, handoff_preview_url, or handoff_needs_human.');
     }
     await apiRequest(`/tasks/${task_id}`, {
       method: 'PUT',
@@ -2596,7 +2618,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.19.0',
+    version: '2.20.0',
   },
   {
     capabilities: {

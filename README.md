@@ -246,7 +246,31 @@ Requires `curl` on `PATH`, a **write**-scoped API key, and Node 20+.
 | `start_working` | Open a timed work session on a task, and mark yourself actively working (surfaces the saved resume context + recent work notes so a cold session re-orients). Calling it twice never opens a second session — it resumes or reports the one you have |
 | `pause_working` | Pause the open session without ending it, with a required `reason` |
 | `resume_working` | Close the pause and carry on in the same session |
-| `stop_working` | Close the session with a UTC end instant, **write the task's time entry from the measured duration**, and drop the active flag (optionally capture a `note` and/or `resume_context` on the way out). Fails if you have no open session |
+| `stop_working` | Close the session with a UTC end instant, **write the task's time entry from the measured duration**, and drop the active flag (optionally capture a `note`, `resume_context`, and structured handoff fields `handoff_why`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`). Fails if you have no open session |
+
+### Plain-English Handoff Convention (`Why:` + `Needs Tadd:`)
+
+When handing off or escalating a task that needs a human decision, include
+plain-English context so the reviewer can decide in 5 seconds on **Needs Me**
+or **Shop Floor** without opening GitHub or decoding engineering jargon:
+
+- **`handoff_why`** (`<= 300` chars): the user or business problem / trade-off in
+  plain English (accepted by `set_resume_context`, `stop_working`, `create_task`,
+  and `update_task`).
+- **`handoff_needs_human`** (`<= 400` chars): the exact decision needed from a
+  human.
+- **Auto-extraction fallback**: if you write a concise `resume_context`
+  (`<= 600` chars) starting with `Why: <plain-English problem>` and
+  `Needs Tadd: <decision needed>` (or `Needs Human: ...`), the backend
+  automatically extracts both fields when `handoff_why` / `handoff_needs_human`
+  are omitted.
+
+```text
+Why: iOS PWA users hit a blank white screen after tapping Refresh on the update banner.
+Changed: Fixed sw.js skipWaiting activation flow and added regression tests.
+Preview: https://github.com/IDEAManagement/idea-base.us/pull/572
+Needs Tadd: Confirm the Refresh reload works on iPhone before rollout.
+```
 
 **`stop_working` logs your time. You type no number.**
 
