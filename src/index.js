@@ -368,6 +368,8 @@ function compactifyTask(task) {
     time_spent: task.time_spent,
     due_date: task.due_date,
     snippet: snippetFor(task.description),
+    ...(task.canceled_at ? { canceled_at: task.canceled_at } : {}),
+    ...(task.canceled_reason ? { canceled_reason: task.canceled_reason } : {}),
   };
 }
 
@@ -482,7 +484,7 @@ const tools = [
         },
         status: {
           type: 'string',
-          enum: ['todo', 'in_progress', 'blocked', 'done'],
+          enum: ['todo', 'in_progress', 'blocked', 'done', 'canceled'],
           description: 'Filter by task status. Omit for all tasks. Note this filters the STORED status; a task can also be showing as blocked because of an unmet dependency (see effective_status on each row).',
         },
         verbose: {
@@ -495,7 +497,7 @@ const tools = [
   },
   {
     name: 'get_task',
-    description: 'Get detailed information about a specific task including description, acceptance criteria, time entries, status, and handoff context (`handoff_why`, resolved `why_summary`/`why_source`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`).',
+    description: 'Get detailed information about a specific task including description, acceptance criteria, time entries, status, cancellation details (`canceled_reason`, `canceled_at`), and handoff context (`handoff_why`, resolved `why_summary`/`why_source`, `handoff_changed`, `handoff_preview_url`, `handoff_needs_human`).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -678,11 +680,15 @@ const tools = [
         blocked_by: {
           type: 'array',
           items: { type: 'number' },
-          description: 'REPLACES the full set of tasks this task is blocked by. Pass [] to clear all of them. Every id must be a task in the same product; a circular chain (A blocked by B blocked by A) is rejected. While any of these is not done, the task shows as blocked whatever its stored status says.',
+          description: 'REPLACES the full set of tasks this task is blocked by. Pass [] to clear all of them. Every id must be a task in the same product; a circular chain (A blocked by B blocked by A) is rejected. While any dependency is open (not done and not canceled), the task shows as blocked whatever its stored status says; a canceled dependency does not deadlock the downstream task and is surfaced clearly in blocked_by.',
         },
         blocked_reason: {
           type: 'string',
           description: 'Free-text reason shown next to a manually-set Blocked status ("waiting on the client"). Cleared automatically when the task leaves the blocked status.',
+        },
+        canceled_reason: {
+          type: ['string', 'null'],
+          description: 'Optional reason explaining why a task was canceled (<= 500 chars). Pass "" or null to clear. Cleared automatically when reopening a canceled task to another status.',
         },
         parent_task_id: {
           // ['number','null'] and NOT 'number'. `null` is the only way to
@@ -710,7 +716,7 @@ const tools = [
   },
   {
     name: 'update_task_status',
-    description: 'Change the status of a task (todo, in_progress, blocked, done). This triggers a real-time notification to users viewing the project. Note that a task with subtasks or dependencies also has a DERIVED status which can differ from the one set here — see effective_status / status_reason on get_task.\n\nSETTING "done" IS GATED (GH #387). A task holding any subtask that is not done is REFUSED with 403 OPEN_SUBTASKS, naming the blocking children. The bar is "done": a subtask that is todo, in progress or blocked all refuse it for the same reason. This is not advisory and there is no automated way around it — the override is reserved for a human account owner or admin, and an automated identity is refused it explicitly (403 FORCE_NOT_PERMITTED, reason actor_is_agent). So finish the subtasks; do not attempt to force the parent.',
+    description: 'Change the status of a task (todo, in_progress, blocked, done, canceled). This triggers a real-time notification to users viewing the project. Note that a task with subtasks or dependencies also has a DERIVED status which can differ from the one set here — see effective_status / status_reason on get_task.\n\nSETTING "done" IS GATED (GH #387). A task holding any subtask that is neither done nor canceled is REFUSED with 403 OPEN_SUBTASKS, naming the blocking children. A subtask that is todo, in progress or blocked all refuse it; canceled subtasks do not hold their parent open. This is not advisory and there is no automated way around it — the override is reserved for a human account owner or admin, and an automated identity is refused it explicitly (403 FORCE_NOT_PERMITTED, reason actor_is_agent). So finish or cancel the subtasks; do not attempt to force the parent.\n\nSETTING "canceled" IS TERMINAL (GH #583). Canceling a task bypasses completion verification gates, records canceled_at and optional canceled_reason (<= 500 chars), clears blocked_reason and needs_human, cleanly stops any open work session, excludes the task from sprint rollover and both done/open metrics, and unblocks downstream dependencies. Reopening a canceled task to another status clears canceled_at and canceled_reason.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -720,12 +726,16 @@ const tools = [
         },
         status: {
           type: 'string',
-          enum: ['todo', 'in_progress', 'blocked', 'done'],
-          description: 'New status for the task. "ready_to_complete" is NOT settable — it is derived when every subtask is done.',
+          enum: ['todo', 'in_progress', 'blocked', 'done', 'canceled'],
+          description: 'New status for the task. "ready_to_complete" is NOT settable — it is derived when every non-canceled subtask is done.',
         },
         blocked_reason: {
           type: 'string',
           description: 'Why the task is blocked. Only meaningful with status "blocked"; cleared automatically on any other status.',
+        },
+        canceled_reason: {
+          type: ['string', 'null'],
+          description: 'Optional reason why the task was canceled (<= 500 chars). Only meaningful with status "canceled"; cleared automatically when reopening to another status.',
         },
       },
       required: ['task_id', 'status'],
@@ -906,7 +916,7 @@ const tools = [
         },
         status: {
           type: 'string',
-          enum: ['todo', 'in_progress', 'blocked', 'done'],
+          enum: ['todo', 'in_progress', 'blocked', 'done', 'canceled'],
           description: 'Filter results by status',
         },
         project_id: {
@@ -1757,7 +1767,7 @@ const toolHandlers = {
     };
   },
 
-  async update_task({ task_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, blocked_by, blocked_reason, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, parent_task_id, github_issue_id, github_issue_url, handoff_why }) {
+  async update_task({ task_id, title, description, acceptance_criteria, estimated_minutes, priority, start_date, due_date, assignee_user_id, blocked_by, blocked_reason, canceled_reason, verification_mode, github_pr_url, sort_order, is_milestone, required_ci_checks, parent_task_id, github_issue_id, github_issue_url, handoff_why }) {
     // Only forward what the caller actually named. An absent key leaves the
     // field alone; an explicitly empty string is how a date, the assignee or
     // the PR link is cleared, and blocked_by is a REPLACE so an explicit []
@@ -1775,6 +1785,7 @@ const toolHandlers = {
     if (assignee_user_id !== undefined) updates.assignee_user_id = assignee_user_id;
     if (blocked_by !== undefined) updates.blocked_by = blocked_by;
     if (blocked_reason !== undefined) updates.blocked_reason = blocked_reason;
+    if (canceled_reason !== undefined) updates.canceled_reason = canceled_reason;
     if (verification_mode !== undefined) updates.verification_mode = verification_mode;
     if (github_pr_url !== undefined) updates.github_pr_url = github_pr_url;
     if (sort_order !== undefined) updates.sort_order = sort_order;
@@ -1804,16 +1815,23 @@ const toolHandlers = {
     };
   },
 
-  async update_task_status({ task_id, status, blocked_reason }) {
+  async update_task_status({ task_id, status, blocked_reason, canceled_reason }) {
+    const body = { status };
+    if (blocked_reason !== undefined) body.blocked_reason = blocked_reason;
+    if (canceled_reason !== undefined) body.canceled_reason = canceled_reason;
     const task = await apiRequest(`/tasks/${task_id}/status`, {
       method: 'PUT',
-      body: JSON.stringify({ status, blocked_reason }),
+      body: JSON.stringify(body),
     });
+    const resolvedReason = task?.canceled_reason ?? (typeof canceled_reason === 'string' ? canceled_reason.trim() : null);
+    const canceledDetail = status === 'canceled'
+      ? (resolvedReason ? ` Reason: ${resolvedReason}.` : '') + (task?.canceled_at ? ` Canceled at: ${task.canceled_at}.` : '')
+      : '';
     return {
       content: [
         {
           type: 'text',
-          text: `Task ${task_id} status updated to "${status}". This change has been broadcast to all connected users.`,
+          text: `Task ${task_id} status updated to "${status}".${canceledDetail} This change has been broadcast to all connected users.`,
         },
       ],
     };
@@ -2145,6 +2163,13 @@ const toolHandlers = {
     try {
       const task = await apiRequest(`/tasks/${task_id}`);
       const lines = [];
+      if (task.status === 'canceled' || task.canceled_at || task.canceled_reason) {
+        const cancelBits = [];
+        if (task.canceled_at) cancelBits.push(`Canceled at: ${task.canceled_at}`);
+        if (task.canceled_reason) cancelBits.push(`Canceled reason: ${task.canceled_reason}`);
+        if (!cancelBits.length) cancelBits.push('Status: canceled');
+        lines.push(`\n--- Canceled ---\n${cancelBits.join('\n')}`);
+      }
       const handoffLines = [];
       const whySummary = (task.why_summary || task.handoff_why_resolved || task.handoff_why || '').trim();
       const needsHumanSummary = task.needs_human_summary
@@ -2618,7 +2643,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.20.0',
+    version: '2.21.0',
   },
   {
     capabilities: {
@@ -2919,8 +2944,9 @@ async function buildStartSprint(args) {
   }
   const data = await apiRequest(`/sprints/${id}`);
   const s = data.sprint;
-  const tasks = (data.tasks || []).filter(t => t.status !== 'done');
+  const tasks = (data.tasks || []).filter(t => t.status !== 'done' && t.status !== 'canceled');
   const done = (data.tasks || []).filter(t => t.status === 'done');
+  const canceled = (data.tasks || []).filter(t => t.status === 'canceled');
 
   const me = AGENT_ID;
   const mine = [], open = [], blocked = [];
@@ -2945,8 +2971,9 @@ async function buildStartSprint(args) {
     `State: ${s.state}`,
     s.goal ? `Goal: ${flat(s.goal, 300)}` : 'Goal: not set',
     '',
-    `Committed: ${st.task_count || 0} item(s), ${st.done_count || 0} done.`
-      + ` Estimated ${minutes(st.estimated_minutes || 0)}`
+    `Committed: ${st.task_count || 0} item(s), ${st.done_count || 0} done`
+      + (st.canceled_count ? `, ${st.canceled_count} canceled` : '')
+      + `. Estimated ${minutes(st.estimated_minutes || 0)}`
       + (st.unestimated_count ? `, plus ${st.unestimated_count} item(s) with NO estimate (not counted in that figure)` : ''),
     '',
     group(`Assigned to you (${me})`, mine),
@@ -2956,6 +2983,7 @@ async function buildStartSprint(args) {
     group('Blocked — do not start these', blocked),
     others.length ? `\nAssigned to someone else: ${others.length} item(s), not listed.` : '',
     done.length ? `Already done this sprint: ${done.length} item(s).` : '',
+    canceled.length ? `Canceled this sprint: ${canceled.length} item(s).` : '',
   ].filter(Boolean).join('\n');
 
   return textMessage([
@@ -2996,14 +3024,16 @@ async function buildSprintReport(args) {
   // #990691 — and an agent following it opens the wrong work. Caught by reading
   // the rendered output against the ids the fixture actually created.
   const asTask = (i) => ({ ...i, id: i.task_id });
-  const byOutcome = (o) => (c.items || []).filter(i => i.outcome === o).map(asTask);
+  const byOutcome = (o) => (c.items || []).filter(i => i.outcome === o && i.status_at_close !== 'canceled').map(asTask);
+  const canceledItems = (c.items || []).filter(i => i.status_at_close === 'canceled').map(asTask);
   const pct = c.committed_count ? Math.round((c.completed_count / c.committed_count) * 100) : 0;
   const body = [
     `Sprint #${s.id} — ${flat(s.name, 80)}`,
     `Window: ${s.starts_on} → ${s.ends_on} · ${s.state}${s.closed_at ? ` (closed ${s.closed_at})` : ''}`,
     s.goal ? `Goal: ${flat(s.goal, 300)}` : 'Goal: not set',
     '',
-    `Committed ${c.committed_count} · completed ${c.completed_count} (${pct}%) · carried ${c.carried_count} · released ${c.released_count}`,
+    `Committed ${c.committed_count} · completed ${c.completed_count} (${pct}%) · carried ${c.carried_count} · released ${c.released_count}`
+      + (c.canceled_count ? ` · canceled ${c.canceled_count}` : ''),
     `Estimated ${minutes(c.committed_minutes)} committed, ${minutes(c.completed_minutes)} completed`
       + (c.unestimated_count ? `. ${c.unestimated_count} committed item(s) had NO estimate, so neither figure covers them.` : '.'),
     '',
@@ -3012,6 +3042,7 @@ async function buildSprintReport(args) {
     group('Carried to the next sprint', byOutcome('carried')),
     '',
     group('Released without carrying', byOutcome('released')),
+    ...(canceledItems.length ? ['', group('Canceled (excluded from commitment metrics)', canceledItems)] : []),
   ].join('\n');
 
   return textMessage([

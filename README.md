@@ -234,7 +234,7 @@ Requires `curl` on `PATH`, a **write**-scoped API key, and Node 20+.
 | `get_task` | Get task details, acceptance criteria, and time entries |
 | `create_task` | Create a task with title, description, estimate, priority, start/due dates, assignee; `parent_task_id` makes it a subtask |
 | `update_task` | Update task details, priority, start/due dates, assignee; `blocked_by: [ids]` replaces its dependencies |
-| `update_task_status` | Change task status (todo/in_progress/blocked/done) |
+| `update_task_status` | Change task status (`todo`/`in_progress`/`blocked`/`done`/`canceled`); accepts optional `blocked_reason` or `canceled_reason` (`<= 500` chars) |
 | `search_tasks` | Search tasks across all projects, ranked title-first then description then recency. Compact rows by default; filter by `project_id`/`product_id`/`customer_id`/`status`; `verbose:true` for full rows |
 | `quick_log` | Create + complete + log MEASURED time in one step; `estimated_minutes` is separate from `minutes` so the estimate and the actual need not be the same number |
 
