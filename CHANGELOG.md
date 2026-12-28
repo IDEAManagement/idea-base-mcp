@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.21.0 — 2026-12-28
+
+**First-class `canceled` terminal task status.** Tracks
+[idea-base.us#583](https://github.com/IDEAManagement/idea-base.us/issues/583) /
+task #991577.
+
+### Added
+
+- **`canceled` status enum support** on `update_task_status`, `list_tasks`, and
+  `search_tasks`.
+- **`canceled_reason` (`<= 500` chars)** optional parameter on
+  `update_task_status` and `update_task` (cleared automatically on reopen).
+- **`canceled_reason` & `canceled_at` surfacing** in `get_task`, `list_tasks`
+  compact rows (when present), `update_task_status` confirmation text, and
+  `start_working` cold-start orientation.
+
+### Changed
+
+- **`/idea-base:start_sprint` & `/idea-base:sprint_report` prompts**: exclude
+  `canceled` tasks from active/open work queues and commitment percentages,
+  reporting `canceled_count` separately.
+
 ## 2.20.0 — 2026-12-21
 
 **Plain-English "Why" & Decision Context across handoff and task tools.** Tracks
