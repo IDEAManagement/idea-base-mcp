@@ -198,7 +198,8 @@ function coerce(toolName, name, spec, value) {
   // string (and anything unspecified)
   const str = typeof value === 'string' ? value : String(value);
   if (spec.enum && !spec.enum.includes(str)) {
-    throw new Error(`${label} must be one of: ${spec.enum.join(', ')}`);
+    const allowed = spec.enum.map((v) => (v === null ? 'null' : v)).join(', ');
+    throw new Error(`${label} must be one of: ${allowed}`);
   }
   const max = STRING_LIMITS[name] ?? MAX_STRING_LEN;
   if (str.length > max) throw new Error(`${label} is too long (max ${max} characters)`);
@@ -377,7 +378,7 @@ function compactifyTask(task) {
 const tools = [
   {
     name: 'list_projects',
-    description: 'List all projects accessible to the authenticated user. Returns project names, IDs, status, and task counts.',
+    description: 'List all projects accessible to the authenticated user. Returns project names, IDs, status, task counts, default_verification_mode (null = inherit from workspace), and effective_verification_mode.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -419,13 +420,18 @@ const tools = [
           type: 'string',
           description: 'Optional GitHub repository URL for this project (e.g. https://github.com/owner/repo). Used for issue/PR linking and auto-deriving github_issue_url on tasks.',
         },
+        default_verification_mode: {
+          type: ['string', 'null'],
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified', null],
+          description: 'Default verification_mode for new tasks created in this project. Omit or pass null to inherit from the workspace (account) default. Pass "manual" explicitly to pin this project to manual even if the workspace default changes.',
+        },
       },
       required: ['name'],
     },
   },
   {
     name: 'update_project',
-    description: 'Update a project: its name, description, status, or where it sits in the hierarchy. Omitted fields are left exactly as they are. Set parent_project_id to re-parent the project, or to null to DETACH it into a top-level project; a detached project keeps the product it had inherited, so product_id is only needed to move it to a DIFFERENT product. A sub-project inherits its parent\'s product, so re-parenting under a parent in a different product moves the project there too. The API refuses a move that is circular, crosses accounts, or exceeds the plan\'s nesting depth or sub-project count, and says which.',
+    description: 'Update a project: its name, description, status, default_verification_mode, or where it sits in the hierarchy. Omitted fields are left exactly as they are. Set parent_project_id to re-parent the project, or to null to DETACH it into a top-level project; a detached project keeps the product it had inherited, so product_id is only needed to move it to a DIFFERENT product. Set default_verification_mode to one of the 5 modes to pin this project\'s default for new tasks, or to null to inherit from the workspace default. A sub-project inherits its parent\'s product, so re-parenting under a parent in a different product moves the project there too. The API refuses a move that is circular, crosses accounts, or exceeds the plan\'s nesting depth or sub-project count, and says which.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -454,13 +460,18 @@ const tools = [
           type: 'number',
           description: 'Move the project to this product. Only valid for a project with no parent — a sub-project cannot hold a product of its own, it inherits its parent\'s. Find ids via list_products.',
         },
+        default_verification_mode: {
+          type: ['string', 'null'],
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified', null],
+          description: 'Default verification_mode for new tasks in this project. Pass null to reset to "Inherit from workspace default"; pass "manual" explicitly to pin this project to manual regardless of workspace default; omit to leave unchanged.',
+        },
       },
       required: ['project_id'],
     },
   },
   {
     name: 'get_project',
-    description: 'Get details of a specific project including name, description, status, and task statistics.',
+    description: 'Get details of a specific project including name, description, status, task statistics, default_verification_mode (null = inherit from workspace), account_default_verification_mode, and effective_verification_mode.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -562,7 +573,7 @@ const tools = [
         verification_mode: {
           type: 'string',
           enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
-          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
+          description: 'Gate this task\'s own completion. Omit to inherit from project default -> workspace (account) default -> "manual". Passing an explicit value (including explicit "manual") always overrides stricter project or workspace defaults. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI.',
         },
         github_pr_url: {
           type: 'string',
@@ -654,7 +665,7 @@ const tools = [
         verification_mode: {
           type: 'string',
           enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
-          description: 'Gate this task\'s own completion. "manual" (default) allows a plain status change to done. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8 — run "Verify with AI" first. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI. Setting this arms a real check against your own future attempt to close the task.',
+          description: 'Gate this task\'s own completion. Omit to inherit from project default -> workspace (account) default -> "manual". Passing an explicit value (including explicit "manual") always overrides stricter project or workspace defaults. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI.',
         },
         github_pr_url: {
           type: 'string',
@@ -976,6 +987,11 @@ const tools = [
         acceptance_criteria: {
           type: 'string',
           description: 'Criteria for task completion (optional)',
+        },
+        verification_mode: {
+          type: 'string',
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
+          description: 'Optional explicit verification mode for the created task. Omit to inherit from project/workspace defaults (a stricter project default will gate the follow-up status="done" step); pass "manual" explicitly to override a stricter project default.',
         },
       },
       required: ['project_id', 'title', 'minutes'],
@@ -1522,6 +1538,40 @@ const tools = [
       required: ['agent_user_id'],
     },
   },
+  {
+    name: 'get_workspace_settings',
+    description: 'Get current workspace (account) settings, including default_verification_mode (the fallback verification gate for projects that do not set their own default), wip_cap, default_backlog_project_id, name, and whether the caller can edit settings (can_edit).',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'update_workspace_settings',
+    description: 'Update workspace (account) settings such as default_verification_mode or wip_cap. Requires workspace owner or admin role. Omitted fields are left unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        default_verification_mode: {
+          type: 'string',
+          enum: ['manual', 'ai_review', 'ci_required', 'all', 'criteria_verified'],
+          description: 'Workspace-level default verification_mode for new tasks in projects whose own default_verification_mode is NULL (inherit). Cannot be null.',
+        },
+        wip_cap: {
+          type: 'number',
+          description: 'Workspace default Active WIP Cap (integer 1–1000).',
+        },
+        name: {
+          type: 'string',
+          description: 'Workspace display name (1–100 chars).',
+        },
+        default_backlog_project_id: {
+          type: ['number', 'null'],
+          description: 'Default backlog inbox project ID for GitHub sync, or null to clear.',
+        },
+      },
+    },
+  },
 ];
 
 // ── Agent-user handlers (idea-base.us GH #526, task 991212) ───────────────
@@ -1636,7 +1686,7 @@ const toolHandlers = {
     };
   },
 
-  async create_project({ name, description, parent_project_id, product_id, github_repo_url }) {
+  async create_project({ name, description, parent_project_id, product_id, github_repo_url, default_verification_mode }) {
     const project = await apiRequest('/projects', {
       method: 'POST',
       body: JSON.stringify({
@@ -1645,6 +1695,7 @@ const toolHandlers = {
         parent_project_id,
         product_id,
         github_repo_url,
+        ...(default_verification_mode !== undefined ? { default_verification_mode } : {}),
       }),
     });
     return {
@@ -1657,18 +1708,17 @@ const toolHandlers = {
     };
   },
 
-  async update_project({ project_id, name, description, status, parent_project_id, product_id }) {
+  async update_project({ project_id, name, description, status, parent_project_id, product_id, default_verification_mode }) {
     const updates = {};
     if (name !== undefined) updates.name = name;
     if (description !== undefined) updates.description = description;
     if (status !== undefined) updates.status = status;
-    // These two are forwarded on `!== undefined`, never on truthiness: null is
-    // the MEANINGFUL value for parent_project_id (it detaches the project), and
-    // PUT /api/projects/:id only writes a column it was actually sent — so an
-    // omitted key leaves parent and product exactly as they were, and a
-    // name-only update can never silently detach anything.
+    // Forwarded on `!== undefined`, never on truthiness: null is MEANINGFUL
+    // for parent_project_id (detaches project) and default_verification_mode
+    // (resets to inherit from workspace default).
     if (parent_project_id !== undefined) updates.parent_project_id = parent_project_id;
     if (product_id !== undefined) updates.product_id = product_id;
+    if (default_verification_mode !== undefined) updates.default_verification_mode = default_verification_mode;
 
     const project = await apiRequest(`/projects/${project_id}`, {
       method: 'PUT',
@@ -2075,7 +2125,7 @@ const toolHandlers = {
     };
   },
 
-  async quick_log({ project_id, title, minutes, estimated_minutes, description, notes, acceptance_criteria }) {
+  async quick_log({ project_id, title, minutes, estimated_minutes, description, notes, acceptance_criteria, verification_mode }) {
     // Step 1: Create the task
     //
     // `estimated_minutes` is now a separate optional argument. It used to be
@@ -2086,6 +2136,10 @@ const toolHandlers = {
     // `minutes` when it is omitted keeps the existing behaviour for every
     // existing caller; passing it records what the task was actually expected
     // to take.
+    //
+    // `verification_mode` is omitted when unset so server-side project ->
+    // account inheritance runs (GH #586 / #990442); when explicitly provided
+    // (including 'manual'), it is forwarded verbatim.
     const task = await apiRequest(`/projects/${project_id}/tasks`, {
       method: 'POST',
       body: JSON.stringify({
@@ -2093,6 +2147,7 @@ const toolHandlers = {
         description,
         acceptance_criteria,
         estimated_minutes: estimated_minutes ?? minutes,
+        ...(verification_mode !== undefined ? { verification_mode } : {}),
       }),
     });
 
@@ -2634,6 +2689,39 @@ const toolHandlers = {
       ],
     };
   },
+
+  async get_workspace_settings() {
+    const settings = await apiRequest('/account/settings');
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(settings, null, 2),
+        },
+      ],
+    };
+  },
+
+  async update_workspace_settings({ default_verification_mode, wip_cap, name, default_backlog_project_id }) {
+    const updates = {};
+    if (default_verification_mode !== undefined) updates.default_verification_mode = default_verification_mode;
+    if (wip_cap !== undefined) updates.wip_cap = wip_cap;
+    if (name !== undefined) updates.name = name;
+    if (default_backlog_project_id !== undefined) updates.default_backlog_project_id = default_backlog_project_id;
+
+    const settings = await apiRequest('/account/settings', {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+    });
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(settings, null, 2),
+        },
+      ],
+    };
+  },
 };
 
 // Create and configure the MCP server
@@ -2643,7 +2731,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.21.0',
+    version: '2.22.0',
   },
   {
     capabilities: {
