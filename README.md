@@ -83,10 +83,12 @@ Ask Claude to manage your projects:
 
 | Tool | Description |
 |------|-------------|
-| `list_projects` | List all projects with task counts and progress |
-| `get_project` | Get project details and statistics |
-| `create_project` | Create a new project or sub-project |
-| `update_project` | Update a project name, description, status, parent (re-parent, or `null` to detach) or product |
+| `list_projects` | List all projects with task counts, progress, and verification mode defaults |
+| `get_project` | Get project details, statistics, `default_verification_mode`, and `effective_verification_mode` |
+| `create_project` | Create a new project or sub-project (supports nullable `default_verification_mode`) |
+| `update_project` | Update a project name, description, status, `default_verification_mode` (`null` to inherit from workspace), parent (`null` to detach) or product |
+| `get_workspace_settings` | Read workspace settings including `default_verification_mode` and `wip_cap` |
+| `update_workspace_settings` | Update workspace settings (`default_verification_mode`, `wip_cap`, `name`, `default_backlog_project_id`; owner/admin only) |
 | `list_sprints` | List a product's sprints with real task counts and its cadence |
 | `get_sprint` | One sprint: tasks, counts, commitment ledger; optionally candidates + blocked work |
 | `create_sprint` | Open a sprint — next on the cadence, or an explicit window |

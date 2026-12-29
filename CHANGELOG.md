@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.22.0 — 2026-12-29
+
+**Verification mode defaults across workspace (account), project, and task layers.** Tracks
+[idea-base.us#586](https://github.com/IDEAManagement/idea-base.us/issues/586) /
+task #990442.
+
+### Added
+
+- **`get_workspace_settings` & `update_workspace_settings`**: read and update
+  workspace-level settings (`default_verification_mode`, `wip_cap`, `name`,
+  `default_backlog_project_id`) over MCP without direct D1 access.
+- **`default_verification_mode` (nullable)** on `create_project` and
+  `update_project` (accepts `manual`, `ai_review`, `ci_required`, `all`,
+  `criteria_verified`, or `null` to reset to "Inherit from workspace default").
+- **`verification_mode` optional parameter on `quick_log`**: omit to inherit
+  from project/workspace defaults, or pass an explicit mode (including
+  `"manual"`) to override a stricter project default.
+
+### Changed
+
+- **`get_project` & `list_projects`**: surface `default_verification_mode`
+  (`null` = inherit) and `effective_verification_mode` returned by the API.
+- **`create_task`**: documents the server-side inheritance chain (`task -> project -> account -> manual`) when `verification_mode` is omitted and explicit override (including `"manual"`) when provided.
+
 ## 2.21.0 — 2026-12-28
 
 **First-class `canceled` terminal task status.** Tracks
