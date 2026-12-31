@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.24.0 — 2026-12-31
+
+**Tier B ephemeral agent session attribution (`IDEABASE_AGENT_SESSION` / `X-Agent-Session`).**
+Tracks [idea-base.us#594](https://github.com/IDEAManagement/idea-base.us/issues/594) /
+task #991021 (Hybrid A + B identity model).
+
+### Added
+
+- **`IDEABASE_AGENT_SESSION` environment variable** (validated/trimmed `1–64`
+  printable chars matching `[A-Za-z0-9:._/@ -]`): when set, every agent API
+  request sends `X-Agent-Session: <value>` alongside `X-On-Behalf-Of` (omitted
+  when unset or on human-only agent provisioning calls with `declareAgent: false`).
+- **Session echo on write confirmations & diagnostics**: `formatActorEcho()` now
+  renders `as <actor_id> [<agent_session>] (ai)` when the API stores and echoes
+  `agent_session`, `start_working` / `stop_working` / `add_assignee` echo the
+  stored session label, startup stderr logs `session: <value>`, and `doctor`
+  prints the active `session` line.
+
 ## 2.23.0 — 2026-12-31
 
 **Honest actor echo on write responses, stale MCP guardrails, and nullable `github_pr_url` on `update_task`.** Tracks
