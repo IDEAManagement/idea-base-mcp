@@ -118,6 +118,35 @@ Who may do what: anyone on a paid plan creates their **own** agents. You may key
 and remove the agents you own; an account owner or admin may act on any agent in
 the workspace.
 
+### Agent session attribution (Hybrid A + B)
+
+- **Tier A — Persistent agents** (CI bots, coordinators, verifiers): create an
+  agent user with `create_agent`, issue its own key with `issue_agent_key`, and
+  configure `IDEA_BASE_API_KEY` (and `IDEA_BASE_AGENT_ID`) for that agent.
+- **Tier B — Ephemeral worker sessions** (per-issue coding/review workers):
+  set **`IDEABASE_AGENT_SESSION`** (1–64 printable chars matching
+  `[A-Za-z0-9:._/@ -]`, e.g. `worker:pr-42` or `idea:spoke:594`). The MCP server
+  automatically sends `X-Agent-Session: <value>` on every agent API request so
+  `time_entries`, `task_events`, `task_assignments`, `work_sessions`, and the
+  Time Report record both the Tier A agent identity and the Tier B session label
+  without bloating `users`.
+
+```json
+{
+  "mcpServers": {
+    "idea-base": {
+      "command": "npx",
+      "args": ["-y", "@idea-base/mcp-server"],
+      "env": {
+        "IDEA_BASE_API_KEY": "ib_your_agent_or_write_key",
+        "IDEA_BASE_AGENT_ID": "agent_1795...",
+        "IDEABASE_AGENT_SESSION": "worker:issue-42"
+      }
+    }
+  }
+}
+```
+
 **An agent cannot create agents or issue keys.** If this server is running on an
 API key that belongs to an agent user, these six tools are refused with `403`.
 That is the rule, not a misconfiguration — provisioning is a person's job. Note

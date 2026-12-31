@@ -82,9 +82,9 @@ function mockFetch(handler) {
 }
 const bodyOf = (call) => (call.options?.body ? JSON.parse(call.options.body) : null);
 
-test('package.json version is 2.23.0 and matches src/index.js serverInfo.version', () => {
-  assert.equal(PKG.version, '2.23.0');
-  assert.ok(SRC.includes("version: '2.23.0'"));
+test('package.json version is 2.24.0 and matches src/index.js serverInfo.version', () => {
+  assert.equal(PKG.version, '2.24.0');
+  assert.ok(SRC.includes("version: '2.24.0'"));
   assert.ok(SRC.includes('IDEA Base MCP Server v${PACKAGE_VERSION}'));
 });
 

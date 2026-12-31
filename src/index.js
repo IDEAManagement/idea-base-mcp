@@ -100,6 +100,31 @@ const API_KEY = (process.env.IDEA_BASE_API_KEY || '').trim();
 // never a silent fallback to the key owner.
 const AGENT_ID = (process.env.IDEA_BASE_AGENT_ID || 'claude_ai').trim();
 
+// Optional Tier B ephemeral agent session label (`X-Agent-Session`, GH #594 / #991021).
+// Identifies a short-lived coding/review worker (e.g. `idea:spoke:594`, `ci-run-42`)
+// acting under a Tier A agent identity without creating throwaway `users` rows.
+const AGENT_SESSION_MAX_LEN = 64;
+const AGENT_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9:._/@ -]{0,63}$/;
+
+function resolveAgentSession(raw = process.env.IDEABASE_AGENT_SESSION ?? process.env.IDEA_BASE_AGENT_SESSION ?? '') {
+  const str = String(raw || '');
+  if (!str.trim()) return null;
+  if (/[\x00-\x1f\x7f]/.test(str)) {
+    console.error('Warning: IDEABASE_AGENT_SESSION contains control characters and will be ignored.');
+    return null;
+  }
+  const trimmed = str.trim();
+  if (trimmed.length > AGENT_SESSION_MAX_LEN || !AGENT_SESSION_RE.test(trimmed)) {
+    console.error(
+      `Warning: IDEABASE_AGENT_SESSION must be 1-${AGENT_SESSION_MAX_LEN} printable characters matching [A-Za-z0-9:._/@ -]; ignoring invalid value.`
+    );
+    return null;
+  }
+  return trimmed;
+}
+
+const AGENT_SESSION = resolveAgentSession();
+
 if (!API_KEY) {
   console.error('Error: IDEA_BASE_API_KEY environment variable is required');
   process.exit(1);
@@ -280,19 +305,21 @@ function __resetServerStaleNotice() {
 function formatActorEcho(saved, fallbackActorId = null, expectedAgentId = AGENT_ID) {
   const storedActorId = saved?.actor_id ?? saved?.attribution?.actor_id ?? fallbackActorId ?? null;
   const storedAuthorKind = saved?.author_kind ?? saved?.attribution?.author_kind ?? null;
+  const storedSession = saved?.agent_session ?? saved?.attribution?.agent_session ?? null;
+  const sessionTag = storedSession ? ` [${storedSession}]` : '';
 
   if (storedAuthorKind === 'human') {
     const who = storedActorId || 'key owner';
     return `WARNING: stored as human (${who}), NOT as ${expectedAgentId}`;
   }
   if (storedActorId && expectedAgentId && storedActorId !== expectedAgentId) {
-    return `WARNING: stored as ${storedAuthorKind || 'unknown'} (${storedActorId}), NOT as ${expectedAgentId}`;
+    return `WARNING: stored as ${storedAuthorKind || 'unknown'} (${storedActorId}${sessionTag}), NOT as ${expectedAgentId}`;
   }
   if (storedActorId) {
-    return `as ${storedActorId} (${storedAuthorKind || 'ai'})`;
+    return `as ${storedActorId}${sessionTag} (${storedAuthorKind || 'ai'})`;
   }
   if (storedAuthorKind) {
-    return `as ${storedAuthorKind} (actor_id unconfirmed)`;
+    return `as ${storedAuthorKind}${sessionTag} (actor_id unconfirmed)`;
   }
   return 'actor unconfirmed by server response';
 }
@@ -341,6 +368,7 @@ async function apiRequest(endpoint, options = {}) {
         // and optional, so it never was a boundary — it is a statement, and the
         // statement should be accurate.
         ...(declareAgent ? { 'X-On-Behalf-Of': AGENT_ID } : {}),
+        ...(declareAgent && AGENT_SESSION ? { 'X-Agent-Session': AGENT_SESSION } : {}),
         'X-Idea-Base-MCP-Version': PACKAGE_VERSION,
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -1965,16 +1993,17 @@ const toolHandlers = {
       };
     }
 
-    await apiRequest(`/tasks/${task_id}/assignments`, {
+    const assignSaved = await apiRequest(`/tasks/${task_id}/assignments`, {
       method: 'POST',
       body: JSON.stringify({ user_id }),
     });
+    const sessionSuffix = assignSaved?.agent_session ? ` [${assignSaved.agent_session}]` : '';
 
     return {
       content: [
         {
           type: 'text',
-          text: `Assigned ${user_id} to task ${task_id}. Existing assignees, if any, were left in place.`,
+          text: `Assigned ${user_id}${sessionSuffix} to task ${task_id}. Existing assignees, if any, were left in place.`,
         },
       ],
     };
@@ -2243,7 +2272,7 @@ const toolHandlers = {
     // Presence first, and unchanged: this is what writes the `started_working`
     // task_events row and promotes a todo task to in_progress. The timed session
     // below sits ALONGSIDE that audit trail, it does not replace it.
-    await apiRequest(`/tasks/${task_id}/assignments`, {
+    const presenceSaved = await apiRequest(`/tasks/${task_id}/assignments`, {
       method: 'POST',
       body: JSON.stringify({ is_active: true }),
     });
@@ -2252,19 +2281,22 @@ const toolHandlers = {
     // presence write already succeeded, and a session failure must not make
     // start_working look like it did nothing.
     let timing = '';
+    let sessionSaved = null;
     try {
       const result = await apiRequest(`/tasks/${task_id}/work-session`, {
         method: 'POST',
         body: JSON.stringify({}),
       });
+      sessionSaved = result;
       const s = result.session || {};
+      const sessionTag = s.agent_session ? ` [${s.agent_session}]` : '';
       if (result.action === 'resumed') {
         const p = result.resumed_pause || {};
-        timing = `\n\nResumed work session #${s.id}, open since ${s.started_at} — the ${p.reason} pause that began at ${p.paused_at} is now closed. No second session was opened.`;
+        timing = `\n\nResumed work session #${s.id}${sessionTag}, open since ${s.started_at} — the ${p.reason} pause that began at ${p.paused_at} is now closed. No second session was opened.`;
       } else if (result.action === 'already_running') {
-        timing = `\n\nWork session #${s.id} was ALREADY running (started ${s.started_at}, ${s.worked_minutes} min worked so far). No second session was opened.`;
+        timing = `\n\nWork session #${s.id}${sessionTag} was ALREADY running (started ${s.started_at}, ${s.worked_minutes} min worked so far). No second session was opened.`;
       } else {
-        timing = `\n\nWork session #${s.id} opened at ${s.started_at} (UTC). Close it with stop_working; if you have to wait on something, use pause_working so the reason is recorded.`;
+        timing = `\n\nWork session #${s.id}${sessionTag} opened at ${s.started_at} (UTC). Close it with stop_working; if you have to wait on something, use pause_working so the reason is recorded.`;
       }
     } catch (error) {
       timing = `\n\n(Work session NOT recorded: ${error.message} — your presence flag is set, but no duration will be measured for this stretch.)`;
@@ -2318,11 +2350,14 @@ const toolHandlers = {
       // Non-fatal: assignment already succeeded.
     }
 
+    const activeActorLabel = (presenceSaved?.actor_id || sessionSaved?.actor_id)
+      ? ` (${formatActorEcho(sessionSaved || presenceSaved)})`
+      : '';
     return {
       content: [
         {
           type: 'text',
-          text: `Started working on task #${task_id}. Other team members can now see you are actively working on this task.${timing}${orientation}`,
+          text: `Started working on task #${task_id}${activeActorLabel}. Other team members can now see you are actively working on this task.${timing}${orientation}`,
         },
       ],
     };
@@ -2385,7 +2420,8 @@ const toolHandlers = {
       // agent could read "20 minutes worked" and still reach for log_time.
       const e = result.time_entry;
       if (e) {
-        logged = ` Time entry #${e.id} logged ${e.minutes} minutes as MEASURED — you do not need to call log_time.`;
+        const entrySessionTag = e.agent_session ? ` [${e.agent_session}]` : '';
+        logged = ` Time entry #${e.id} logged ${e.minutes} minutes as MEASURED${entrySessionTag} — you do not need to call log_time.`;
       } else if (result.time_entry_reason === 'rounds_to_zero') {
         logged = ' No time entry: the session rounds to under a minute, so nothing was logged ' +
                  'rather than rounding it up. Do not log it by hand.';
@@ -2792,7 +2828,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.23.0',
+    version: '2.24.0',
   },
   {
     capabilities: {
@@ -3416,7 +3452,8 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`IDEA Base MCP Server v${PACKAGE_VERSION} running on stdio (agent: ${AGENT_ID})`);
+  const sessionInfo = AGENT_SESSION ? `, session: ${AGENT_SESSION}` : '';
+  console.error(`IDEA Base MCP Server v${PACKAGE_VERSION} running on stdio (agent: ${AGENT_ID}${sessionInfo})`);
 
   // #448: fire the version lookup here, AFTER the transport is up, and never
   // await it. Three properties are load-bearing and all three are structural

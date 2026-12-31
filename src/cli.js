@@ -298,12 +298,14 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
   // idea-base.us#440 criterion 3: a no-anchor session used to see a `key:`
   // line immediately above "NOT TRACKED", which reads as "the key is the
   // problem" when it is not - there was never anything to send regardless.
+  const agentSession = (env.IDEABASE_AGENT_SESSION || env.IDEA_BASE_AGENT_SESSION || '').trim();
   log('=== resolution (what the hook would send from here) ===');
   log(`  mcp server  : ${PACKAGE_VERSION}`);
   log(`  project dir : ${projectDir}`);
   log(`  task_id     : ${taskId || '(none)'}`);
   log(`  issue_id    : ${issueId || '(none)'}`);
   log(`  resolved by : ${resolved.ANCHOR_SOURCE || '(unrecorded)'}`);
+  log(`  session     : ${agentSession || '(unset)'}`);
 
   if (!taskId && !issueId) {
     log('');
