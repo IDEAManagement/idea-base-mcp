@@ -299,6 +299,7 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
   // line immediately above "NOT TRACKED", which reads as "the key is the
   // problem" when it is not - there was never anything to send regardless.
   log('=== resolution (what the hook would send from here) ===');
+  log(`  mcp server  : ${PACKAGE_VERSION}`);
   log(`  project dir : ${projectDir}`);
   log(`  task_id     : ${taskId || '(none)'}`);
   log(`  issue_id    : ${issueId || '(none)'}`);
@@ -360,6 +361,8 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
   const url = `${apiBase(env).replace(/\/api$/, '/api')}/heartbeat`;
   let status = 0;
   let text = '';
+  let staleFlag = '';
+  let minVersion = '';
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -367,12 +370,15 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
+        'X-Idea-Base-MCP-Version': PACKAGE_VERSION,
         ...(resolved.ACTOR && !resolved.ACTOR.startsWith('<') ? { 'X-On-Behalf-Of': resolved.ACTOR } : {}),
       },
       body: JSON.stringify(body),
     });
     status = res.status;
     text = await res.text();
+    staleFlag = (res.headers?.get?.('x-idea-base-mcp-stale') || '').trim().toLowerCase();
+    minVersion = (res.headers?.get?.('x-idea-base-min-mcp-version') || '').trim();
   } catch (err) {
     log('=== verdict: NO RESPONSE ===');
     log(`  ${err?.message || 'request failed'}`);
@@ -381,6 +387,9 @@ export async function runDoctor({ env = process.env, fs = realFs, log = console.
 
   log('=== response ===');
   log(`  HTTP ${status}`);
+  if (staleFlag === '1' || staleFlag === 'true') {
+    log(`  WARNING: server flagged MCP client ${PACKAGE_VERSION} as STALE (min required: ${minVersion || '2.2.0'}). Run: ${UPDATE_COMMAND}`);
+  }
   log(`  ${text.slice(0, 400)}`);
   log('');
 
