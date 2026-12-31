@@ -248,6 +248,55 @@ function parseJsonBody(text, response) {
   }
 }
 
+// Track server-reported staleness from X-Idea-Base-MCP-Stale response headers
+// (#990482 / GH #591). Read synchronously by serverStaleNudge() after tool
+// calls so a running session learns immediately if the API considers it below
+// the act-as floor.
+let serverStaleMinVersion = null;
+let serverStaleNoticeSpent = false;
+
+function serverStaleNudge() {
+  if (serverStaleNoticeSpent || !serverStaleMinVersion) return '';
+  serverStaleNoticeSpent = true;
+  return `\n\nWARNING: IDEA Base API flagged this MCP server (${PACKAGE_VERSION}) as STALE `
+    + `(minimum required version: ${serverStaleMinVersion}). `
+    + `Update with:  ${UPDATE_COMMAND}  - then restart this session.`;
+}
+
+function __resetServerStaleNotice() {
+  serverStaleMinVersion = null;
+  serverStaleNoticeSpent = false;
+}
+
+/**
+ * Format the ACTUAL stored actor identity echoed by the API response
+ * (#990482 criterion 3 / GH #591).
+ *
+ * NEVER blindly claims `(as AI Agent)` or `(as ${AGENT_ID})`: if the API
+ * stored the write under a human or a different actor (fallback to the key
+ * owner), this explicitly warns so the session sees the misattribution
+ * immediately instead of receiving a false confirmation.
+ */
+function formatActorEcho(saved, fallbackActorId = null, expectedAgentId = AGENT_ID) {
+  const storedActorId = saved?.actor_id ?? saved?.attribution?.actor_id ?? fallbackActorId ?? null;
+  const storedAuthorKind = saved?.author_kind ?? saved?.attribution?.author_kind ?? null;
+
+  if (storedAuthorKind === 'human') {
+    const who = storedActorId || 'key owner';
+    return `WARNING: stored as human (${who}), NOT as ${expectedAgentId}`;
+  }
+  if (storedActorId && expectedAgentId && storedActorId !== expectedAgentId) {
+    return `WARNING: stored as ${storedAuthorKind || 'unknown'} (${storedActorId}), NOT as ${expectedAgentId}`;
+  }
+  if (storedActorId) {
+    return `as ${storedActorId} (${storedAuthorKind || 'ai'})`;
+  }
+  if (storedAuthorKind) {
+    return `as ${storedAuthorKind} (actor_id unconfirmed)`;
+  }
+  return 'actor unconfirmed by server response';
+}
+
 /**
  * @param {string} endpoint
  * @param {object} [options] - fetch options, plus:
@@ -292,6 +341,7 @@ async function apiRequest(endpoint, options = {}) {
         // and optional, so it never was a boundary — it is a statement, and the
         // statement should be accurate.
         ...(declareAgent ? { 'X-On-Behalf-Of': AGENT_ID } : {}),
+        'X-Idea-Base-MCP-Version': PACKAGE_VERSION,
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         ...fetchOptions.headers,
@@ -310,6 +360,12 @@ async function apiRequest(endpoint, options = {}) {
     text = await readCapped(response);
   } finally {
     clearTimeout(timer);
+  }
+
+  // Capture server-side staleness signal (#990482 criterion 4 & 5).
+  const staleFlag = (response.headers?.get?.('x-idea-base-mcp-stale') || '').trim().toLowerCase();
+  if (staleFlag === '1' || staleFlag === 'true') {
+    serverStaleMinVersion = (response.headers?.get?.('x-idea-base-min-mcp-version') || '').trim() || '2.2.0';
   }
 
   if (!response.ok) {
@@ -576,8 +632,8 @@ const tools = [
           description: 'Gate this task\'s own completion. Omit to inherit from project default -> workspace (account) default -> "manual". Passing an explicit value (including explicit "manual") always overrides stricter project or workspace defaults. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI.',
         },
         github_pr_url: {
-          type: 'string',
-          description: 'URL of the GitHub Pull Request implementing this task. Used to fetch the PR diff for AI verification and to match incoming CI status (check_run/check_suite/workflow_run webhooks) back to this task.',
+          type: ['string', 'null'],
+          description: 'URL of the GitHub Pull Request implementing this task. Used to fetch the PR diff for AI verification and to match incoming CI status (check_run/check_suite/workflow_run webhooks) back to this task. Pass "" or null to leave unset.',
         },
         sort_order: {
           type: 'number',
@@ -668,8 +724,8 @@ const tools = [
           description: 'Gate this task\'s own completion. Omit to inherit from project default -> workspace (account) default -> "manual". Passing an explicit value (including explicit "manual") always overrides stricter project or workspace defaults. "criteria_verified" requires independent runtime PASS checks recorded via record_verification_check (zero AI credits; enforces separation of duties and checks PR head_sha if a PR is linked). "ai_review" or "all" BLOCK marking the task done (403 VERIFICATION_REQUIRED) until ai_completion_score reaches 0.8. "ci_required" or "all" BLOCK it until a PR is linked (github_pr_url) with passing CI.',
         },
         github_pr_url: {
-          type: 'string',
-          description: 'URL of the GitHub Pull Request implementing this task. Used to fetch the PR diff for AI verification and to match incoming CI status back to this task. Pass an empty string to clear it.',
+          type: ['string', 'null'],
+          description: 'URL of the GitHub Pull Request implementing this task. Used to fetch the PR diff for AI verification and to match incoming CI status (check_run/check_suite/workflow_run webhooks) back to this task. Auto-derives github_pr_id from /pull/<number>. Pass "" or null to clear it.',
         },
         handoff_why: {
           type: ['string', 'null'],
@@ -1881,7 +1937,7 @@ const toolHandlers = {
       content: [
         {
           type: 'text',
-          text: `Task ${task_id} status updated to "${status}".${canceledDetail} This change has been broadcast to all connected users.`,
+          text: `Task ${task_id} status updated to "${status}" (${formatActorEcho(task)}).${canceledDetail} This change has been broadcast to all connected users.`,
         },
       ],
     };
@@ -2093,11 +2149,12 @@ const toolHandlers = {
     const entry = result?.entry || {};
     const stored = entry.minutes ?? minutes;
     const provenance = entry.source === 'measured' ? 'measured' : 'hand-entered (source=manual)';
+    const actorEcho = formatActorEcho(result, entry.user_id ?? null);
     return {
       content: [
         {
           type: 'text',
-          text: `Logged ${stored} minutes to task ${task_id} as ${provenance}.` +
+          text: `Logged ${stored} minutes to task ${task_id} as ${provenance} (${actorEcho}).` +
                 (result?.total_minutes !== undefined ? ` Task total: ${result.total_minutes} minutes.` : '') +
                 (notes ? `\nNotes: ${notes}` : ''),
         },
@@ -2419,7 +2476,7 @@ const toolHandlers = {
       content: [
         {
           type: 'text',
-          text: `Work note added to task #${task_id} (as ${AGENT_ID}). Note id: ${saved.id}.`,
+          text: `Work note added to task #${task_id} (${formatActorEcho(saved)}). Note id: ${saved.id}.`,
         },
       ],
     };
@@ -2478,7 +2535,7 @@ const toolHandlers = {
       content: [
         {
           type: 'text',
-          text: `Comment added to task #${task_id} (as ${AGENT_ID}). Comment id: ${saved.id}.`,
+          text: `Comment added to task #${task_id} (${formatActorEcho(saved)}). Comment id: ${saved.id}.`,
         },
       ],
     };
@@ -2494,15 +2551,19 @@ const toolHandlers = {
     if (Object.keys(body).length === 0) {
       throw new Error('Provide at least one of context, handoff_why, handoff_changed, handoff_preview_url, or handoff_needs_human.');
     }
-    await apiRequest(`/tasks/${task_id}`, {
+    const saved = await apiRequest(`/tasks/${task_id}`, {
       method: 'PUT',
       body: JSON.stringify(body),
     });
+    const actorInfo = {
+      actor_id: saved?.actor_id ?? saved?.attribution?.actor_id ?? saved?.resume_context_updated_by ?? null,
+      author_kind: saved?.author_kind ?? saved?.attribution?.author_kind ?? saved?.resume_context_author_kind ?? null,
+    };
     return {
       content: [
         {
           type: 'text',
-          text: `Resume context / handoff updated for task #${task_id} (as ${AGENT_ID}). The next session that calls start_working will read this first.`,
+          text: `Resume context / handoff updated for task #${task_id} (${formatActorEcho(actorInfo)}). The next session that calls start_working will read this first.`,
         },
       ],
     };
@@ -2731,7 +2792,7 @@ const server = new Server(
     // Kept in step with package.json by a test; it had drifted to 1.0.0 while
     // the package was at 2.5.0, so the version a client reported bore no
     // relation to the one installed.
-    version: '2.22.0',
+    version: '2.23.0',
   },
   {
     capabilities: {
@@ -2839,7 +2900,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const safeArgs = validateArgs(name, tool.inputSchema, args);
     const result = await handler(safeArgs);
     try {
-      const nudge = `${await firstUseNudge()}${updateNudge()}`;
+      const nudge = `${await firstUseNudge()}${updateNudge()}${serverStaleNudge()}`;
       if (nudge && !result?.isError && Array.isArray(result?.content)) {
         const last = result.content[result.content.length - 1];
         if (last?.type === 'text' && typeof last.text === 'string') last.text += nudge;
@@ -3355,7 +3416,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error('IDEA Base MCP Server running on stdio');
+  console.error(`IDEA Base MCP Server v${PACKAGE_VERSION} running on stdio (agent: ${AGENT_ID})`);
 
   // #448: fire the version lookup here, AFTER the transport is up, and never
   // await it. Three properties are load-bearing and all three are structural

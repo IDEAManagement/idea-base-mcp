@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.23.0 — 2026-12-31
+
+**Honest actor echo on write responses, stale MCP guardrails, and nullable `github_pr_url` on `update_task`.** Tracks
+[idea-base.us#591](https://github.com/IDEAManagement/idea-base.us/issues/591) /
+task #990482 and [idea-base-mcp#7](https://github.com/IDEAManagement/idea-base-mcp/issues/7).
+
+### Added
+
+- **`X-Idea-Base-MCP-Version` request header**: sent on every API call and
+  `doctor` probe so the IDEA Base server can detect stale sessions and return
+  `X-Idea-Base-Min-MCP-Version` / `X-Idea-Base-MCP-Stale` headers.
+- **Server-side staleness warning**: when the API responds with
+  `X-Idea-Base-MCP-Stale: 1`, tool responses and `doctor` surface a clear update
+  warning alongside the live npm update notice (`src/update.js`) and startup
+  version banner (`IDEA Base MCP Server v2.23.0`).
+
+### Changed
+
+- **Honest actor echo on write confirmations (`#990482` criterion 3)**:
+  `add_work_note`, `add_comment`, `set_resume_context`, `update_task_status`,
+  and `log_time` now report the **actual stored identity** echoed from the API
+  response (`actor_id` / `author_kind`), never blindly claiming `(as AI Agent)`
+  or `(as ${AGENT_ID})`. When attribution falls back to a human key owner or
+  mismatched actor, tool output explicitly prints
+  `WARNING: stored as human (<actor_id>), NOT as <expected_agent>`.
+- **Nullable `github_pr_url` on `update_task` and `create_task`**
+  ([idea-base-mcp#7](https://github.com/IDEAManagement/idea-base-mcp/issues/7)):
+  `github_pr_url` schema type is now `["string", "null"]` so callers can link a
+  PR URL or clear it with either `""` or `null` (matching `PUT /api/tasks/:id`
+  with automatic `github_pr_id` derivation).
+
 ## 2.22.0 — 2026-12-29
 
 **Verification mode defaults across workspace (account), project, and task layers.** Tracks
